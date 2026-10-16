@@ -38,12 +38,21 @@ app = FastAPI(
 origins = [
     "http://localhost",
     "http://localhost:3000",
+    "http://localhost:3001",
+    "http://localhost:3002",
+    "http://localhost:3003",
+    "http://localhost:3004",
     "http://127.0.0.1:3000",
+    "http://127.0.0.1:3001",
+    "http://127.0.0.1:3002",
+    "http://127.0.0.1:3003",
+    "http://127.0.0.1:3004",
 ]
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1):\d+",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -379,7 +388,16 @@ The question should be concise and professional. Please respond in {session_stat
                 try:
                     with sr.AudioFile(wav_audio_bytes_io) as source:
                         audio_listened = r.record(source)
+                    try:
                         transcription = r.recognize_google(audio_listened, language=session_state["language"])
+                    except sr.UnknownValueError:
+                        logger.warning(f"Speech recognition could not understand audio for client {client_id}.")
+                        await websocket.send_json({"type": "transcription", "data": "No discernible speech detected. Please speak clearly."})
+                        continue
+                    except sr.RequestError as e:
+                        logger.error(f"Speech recognition service request failed for client {client_id}: {e}", exc_info=True)
+                        await websocket.send_json({"type": "error", "data": "Speech-to-text service is unavailable. Please type your answer or try dictation again later."})
+                        continue
 
                     logger.info(f"Transcription for client {client_id}: {transcription}")
                     await websocket.send_json({"type": "transcription", "data": transcription})
@@ -742,6 +760,201 @@ class DocumentSummaryRequest(BaseModel):
     interview_completed_at: str | None = None
 
 
+class RankingApplicantItem(BaseModel):
+    rank: int
+    candidate_name: str
+    candidate_email: str | None = None
+    final_score: int | None = None
+    resume_score: int | None = None
+    interview_score: int | None = None
+    qualification_assessment: str | None = None
+    strengths: list | None = None
+    weaknesses: list | None = None
+    interview_summary: str | None = None
+    applied_at: str | None = None
+    completed_at: str | None = None
+
+
+class RankingReportRequest(BaseModel):
+    job_title: str
+    job_description: str | None = None
+    generated_at: str | None = None
+    applicants: list[RankingApplicantItem]
+
+
+def detect_likely_ai_answer(answer: str) -> tuple[bool, list[str]]:
+    raw = str(answer or "").strip()
+    text = re.sub(r"\s+", " ", raw.lower())
+    if not text:
+        return False, []
+
+    words = re.findall(r"[a-z0-9']+", text)
+    sentences = [s.strip() for s in re.split(r"[.!?]+", raw) if s.strip()]
+    reasons: list[str] = []
+    score = 0
+    ai_phrases = [
+        "as an ai",
+        "as a language model",
+        "i don't have personal experience",
+        "i do not have personal experience",
+        "i don't have real-world experience",
+        "i do not have real-world experience",
+        "in today's fast-paced",
+        "it is important to note",
+        "in conclusion",
+        "overall,",
+        "furthermore",
+        "moreover",
+        "additionally",
+        "leveraging",
+        "robust and scalable",
+        "best practices",
+        "cross-functional teams",
+        "seamless integration",
+        "optimize performance",
+        "proactive approach",
+        "continuous improvement",
+        "stakeholders",
+        "ensure alignment",
+        "deliver high-quality",
+        "scalable solution",
+        "efficient and effective",
+        "comprehensive understanding",
+        "real-world scenario",
+        "critical thinking",
+        "problem-solving skills",
+        "collaborate closely",
+        "industry standards",
+        "mitigate risks",
+        "drive business value",
+    ]
+    phrase_hits = [phrase for phrase in ai_phrases if phrase in text]
+    if len(phrase_hits) >= 2:
+        score += 4 if len(phrase_hits) >= 4 else 2
+        reasons.append("uses multiple common AI-style phrases")
+    if any(phrase.startswith("as an ai") or "language model" in phrase for phrase in phrase_hits):
+        score += 6
+        reasons.append("contains direct AI/language-model wording")
+
+    first_person_matches = re.findall(
+        r"\b(i|my|me|we|our|at my|in my|when i|i built|i used|i worked|i implemented|i learned|i designed|i fixed|i tested|i created)\b",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    concrete_matches = re.findall(
+        r"\b\d+%?|\b(api|database|sql|python|node|java|docker|aws|azure|postgres|mongodb|redis|git|project|company|team|client|user|bug|endpoint|table|query|figma|pcb|circuit|sensor|controller|altium|eagle|kicad|html|css|react)\b",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if len(words) >= 60 and not first_person_matches:
+        score += 2
+        reasons.append("long answer with no personal experience signals")
+    if len(words) >= 70 and len(concrete_matches) < 2:
+        score += 2
+        reasons.append("long answer with few concrete technical details")
+
+    generic_hits = len(re.findall(
+        r"\b(i would|one should|it is essential|it is important|a good approach|the key is|this involves)\b",
+        raw,
+        flags=re.IGNORECASE,
+    ))
+    if generic_hits >= 2:
+        score += 4 if generic_hits >= 4 else 2
+        reasons.append("mostly generic advisory language")
+
+    comma_count = raw.count(",")
+    if len(words) >= 80 and comma_count >= 6 and len(first_person_matches) <= 1:
+        score += 2
+        reasons.append("overly polished generic structure")
+
+    transition_hits = len(re.findall(
+        r"\b(firstly|secondly|thirdly|moreover|furthermore|additionally|therefore|consequently|ultimately|in summary|in conclusion)\b",
+        raw,
+        flags=re.IGNORECASE,
+    ))
+    if transition_hits >= 3:
+        score += 2
+        reasons.append("formulaic essay-style transitions")
+
+    list_like_hits = len(re.findall(
+        r"\b(first|second|third|finally|step one|step two|key considerations include|several factors)\b",
+        raw,
+        flags=re.IGNORECASE,
+    ))
+    if list_like_hits >= 3 and len(words) >= 55:
+        score += 2
+        reasons.append("structured like a generated checklist")
+
+    average_sentence_length = (len(words) / len(sentences)) if sentences else len(words)
+    if len(words) >= 80 and average_sentence_length >= 22 and len(first_person_matches) <= 1:
+        score += 2
+        reasons.append("unusually polished long-form phrasing")
+
+    if len(words) >= 65 and len(first_person_matches) <= 1 and len(concrete_matches) <= 1 and len(phrase_hits) >= 1:
+        score += 2
+        reasons.append("generic answer with low personal and technical specificity")
+
+    return score >= 4, reasons
+
+
+def clean_report_text(value) -> str:
+    text = str(value or "")
+    replacements = {
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2022": "-",
+        "\u00a0": " ",
+        "\ufe0f": "",
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+", "", text)
+    text = re.sub(r"\?{2,}", "", text)
+    text = re.sub(r"\\([[\](){}])", r"\1", text)
+    text = re.sub(r"^\s*-{3,}\s*$", "", text, flags=re.MULTILINE)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"\1", text)
+    text = re.sub(r"__([^_]+)__", r"\1", text)
+    text = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", text)
+    text = re.sub(r"(?<!\w)_([^_\n]+)_(?!\w)", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*[-*+]\s+", "- ", text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*\d+[.)]\s+", "- ", text, flags=re.MULTILINE)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = text.strip()
+    if text == "?":
+        return "-"
+    return text
+
+
+def add_clean_paragraphs(doc, text, fallback: str = "Not available."):
+    cleaned = clean_report_text(text)
+    if not cleaned:
+        doc.add_paragraph(fallback)
+        return
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line == "?":
+            line = "-"
+        if line.startswith("- "):
+            bullet_text = line[2:].strip()
+            if bullet_text:
+                doc.add_paragraph(bullet_text, style="List Bullet")
+        else:
+            doc.add_paragraph(line)
+
+
+def add_bullet_list(doc, items):
+    for item in items or []:
+        text = clean_report_text(item)
+        if text == "?":
+            text = "-"
+        if text:
+            doc.add_paragraph(text, style="List Bullet")
+
+
 
 @app.post("/generate_summary_document")
 @app.post("/generate_summary_document")
@@ -771,34 +984,227 @@ async def legacy_generate_summary_document(request: DocumentSummaryRequest):
                 "ok",
                 "ok.",
                 "okay",
+                "n/a",
+                "na",
+                "none",
+                "nothing",
                 "i don't know",
                 "i dont know",
                 "idk",
                 "idk.",
             }
-            meaningful = 0
+            score_total = 0
+            ai_flagged_count = 0
             for qa in qas:
                 ans = str((qa.get("answer") or "")).strip().lower()
-                if len(ans) < 20:
+                normalized = re.sub(r"\s+", " ", ans)
+                feedback = re.sub(r"\s+", " ", str((qa.get("feedback") or "")).strip().lower())
+                question = re.sub(r"\s+", " ", str((qa.get("question") or "")).strip().lower())
+                if not normalized:
                     continue
-                if ans in trivial_answers:
+                ai_detected, _ai_reasons = detect_likely_ai_answer(normalized)
+                if ai_detected:
+                    qa["ai_detected"] = True
+                    qa["ai_detection_reasons"] = _ai_reasons
+                    ai_flagged_count += 1
                     continue
-                if any(bad in ans for bad in [
+                if "no answer submitted before the timer ended" in normalized:
+                    continue
+                if "no discernible speech detected" in normalized:
+                    continue
+                if any(bad in feedback for bad in [
+                    "not relevant",
+                    "not directly related",
+                    "unrelated",
+                    "lacked detail",
+                    "lack of detail",
+                    "lacks specific",
+                    "lacked specific",
+                    "incomplete",
+                    "unclear",
+                    "doesn't seem to address",
+                    "does not seem to address",
+                    "didn't address",
+                    "did not address",
+                    "didn't provide",
+                    "did not provide",
+                    "unable to provide",
+                    "more detailed and relevant",
+                    "clear and concise answer",
+                    "please try to focus",
+                    "could you try again",
+                    "mix of unrelated statements",
+                    "lack of understanding",
+                    "indicates a lack",
+                    "not satisfactory",
+                    "requires significant improvement",
+                    "does not answer",
+                    "doesn't answer",
+                    "could be improved",
+                    "not enough",
+                    "doesn't quite fit",
+                    "does not quite fit",
+                    "failed to provide",
+                    "failed to answer",
+                    "lacks clarity",
+                    "lack clarity",
+                    "lacks completeness",
+                    "lacks relevance",
+                    "not suitable",
+                    "poor answer",
+                    "weak answer",
+                    "evasive",
+                    "brief",
+                    "didn't explain",
+                    "did not explain",
+                    "didn't demonstrate",
+                    "did not demonstrate",
+                    "would have provided",
+                    "should have provided",
+                    "not aligned",
+                    "no suitable",
+                    "no appropriate",
+                ]):
+                    continue
+                if normalized in trivial_answers:
+                    continue
+                if any(bad in normalized for bad in [
                     "i guess i lied",
                     "i lied",
                     "no i cannot",
                     "no, i cannot",
                     "cannot help in this role",
+                    "cannot",
+                    "can't",
+                    "canot",
                     "don't know",
                     "dont know",
+                    "didn't happen",
+                    "did not happen",
+                    "never happened",
+                    "by mistake",
+                    "i don't have",
+                    "i do not have",
+                    "no experience",
+                    "no relevant",
+                    "nothing to say",
+                    "i am sorry",
+                    "im sorry",
                     "what do you mean",
+                    "not sure",
+                    "no idea",
+                    "don't even know",
+                    "dont even know",
+                    "cannot tell you",
+                    "can't tell you",
+                    "cannot walk you through",
+                    "can't walk you through",
+                    "i cannot walk",
+                    "i can't walk",
+                    "i cannot describe",
+                    "i can't describe",
+                    "i cannot explain",
+                    "i can't explain",
+                    "i cannot answer",
+                    "i can't answer",
+                    "no major projects",
+                    "my name is postman",
                 ]):
                     continue
-                meaningful += 1
-            if meaningful == 0:
-                safe_interview_score = 0
-            else:
-                safe_interview_score = max(0, min(100, int(round(100 * meaningful / total_q))))
+                words = re.findall(r"[a-z0-9']+", normalized)
+                if len(words) < 18:
+                    continue
+                unique_words = set(words)
+                if len(unique_words) < 10:
+                    continue
+                if max((len(word) for word in words), default=0) < 4:
+                    continue
+                repeated_count = len(words) - len(unique_words)
+                if len(words) >= 8 and repeated_count / len(words) > 0.55:
+                    continue
+                positive_feedback_signals = [
+                    "good answer",
+                    "strong answer",
+                    "relevant answer",
+                    "clear answer",
+                    "specific example",
+                    "good example",
+                    "well explained",
+                    "well-structured",
+                    "demonstrates",
+                    "shows understanding",
+                    "shows your understanding",
+                    "solid",
+                    "effective answer",
+                    "appropriate answer",
+                ]
+                positive_hits = len([good for good in positive_feedback_signals if good in feedback])
+                if positive_hits == 0:
+                    continue
+                answer_terms = {word for word in words if len(word) >= 5}
+                question_terms = [word for word in re.findall(r"[a-z0-9']+", question) if len(word) >= 5]
+                overlap = len([word for word in question_terms if word in answer_terms])
+                concrete_markers = re.findall(
+                    r"\b\d+%?|\b(project|system|tool|api|database|circuit|pcb|sensor|controller|component|testing|debugging|design|implemented|built|created|used|worked|resolved|measured|configured|deployed|prototype|schematic|altium|eagle|kicad|python|sql|docker|git|figma|react|html|css)\b",
+                    normalized,
+                    flags=re.IGNORECASE,
+                )
+                if overlap < 1 and len(concrete_markers) < 2:
+                    continue
+                answer_score = 35
+                if len(words) >= 35:
+                    answer_score += 10
+                if len(words) >= 70:
+                    answer_score += 10
+                if len(unique_words) >= 25:
+                    answer_score += 10
+                if overlap >= 2:
+                    answer_score += 10
+                if len(concrete_markers) >= 3:
+                    answer_score += 10
+                if len(concrete_markers) >= 6:
+                    answer_score += 10
+                if re.search(
+                    r"\b(i built|i used|i worked|i implemented|i designed|i fixed|i tested|i created|my project|in my internship|at my)\b",
+                    normalized,
+                    flags=re.IGNORECASE,
+                ):
+                    answer_score += 10
+                if positive_hits >= 2:
+                    answer_score += 10
+                if re.search(
+                    r"\b(challenge|problem|issue|bug|constraint|result|outcome|improved|reduced|increased|tested|validated)\b",
+                    normalized,
+                    flags=re.IGNORECASE,
+                ):
+                    answer_score += 10
+                if any(weak in feedback for weak in [
+                    "could improve",
+                    "could be stronger",
+                    "needs more detail",
+                    "more detail",
+                    "partially",
+                    "somewhat",
+                    "limited",
+                    "missing",
+                ]):
+                    answer_score = min(answer_score, 60)
+                if len(words) < 70:
+                    answer_score = min(answer_score, 85)
+                if not re.search(
+                    r"\b(strong answer|excellent answer|outstanding answer|perfect answer|exceptional answer)\b",
+                    feedback,
+                    flags=re.IGNORECASE,
+                ):
+                    answer_score = min(answer_score, 85)
+                if not re.search(
+                    r"\b(result|outcome|improved|reduced|increased|validated|measured|fixed|resolved)\b",
+                    normalized,
+                    flags=re.IGNORECASE,
+                ):
+                    answer_score = min(answer_score, 90)
+                score_total += max(0, min(100, answer_score))
+            safe_interview_score = max(0, min(100, int(round(score_total / total_q))))
     except Exception:
         safe_interview_score = None
 
@@ -909,11 +1315,11 @@ async def legacy_generate_summary_document(request: DocumentSummaryRequest):
         # Job requirements
         if request.job_description:
             doc.add_heading("Job Requirements (Provided)", level=2)
-            doc.add_paragraph(request.job_description)
+            add_clean_paragraphs(doc, request.job_description)
 
         # Resume content
         doc.add_heading("Resume Content (Extracted)", level=2)
-        doc.add_paragraph(request.resume_content or "Not available.")
+        add_clean_paragraphs(doc, request.resume_content, fallback="Not available.")
 
         # ATS evaluation
         ats = request.ats_evaluation or {}
@@ -921,7 +1327,7 @@ async def legacy_generate_summary_document(request: DocumentSummaryRequest):
         doc.add_paragraph(f"Match Score: {ats.get('match_score', 0)}%")
         assessment = (ats.get("qualification_assessment") or "").strip()
         if assessment:
-            doc.add_paragraph(f"Assessment: {assessment}")
+            doc.add_paragraph(f"Assessment: {clean_report_text(assessment)}")
 
         strengths = ats.get("strengths") or []
         weaknesses = ats.get("weaknesses") or []
@@ -930,18 +1336,16 @@ async def legacy_generate_summary_document(request: DocumentSummaryRequest):
 
         if strengths:
             doc.add_paragraph("Strengths:")
-            for s in strengths:
-                doc.add_paragraph(f"- {s}")
+            add_bullet_list(doc, strengths)
         if weaknesses:
             doc.add_paragraph("Areas for Improvement:")
-            for w in weaknesses:
-                doc.add_paragraph(f"- {w}")
+            add_bullet_list(doc, weaknesses)
         if keywords_matched:
             doc.add_paragraph("Keywords Matched:")
-            doc.add_paragraph(", ".join(str(k) for k in keywords_matched))
+            doc.add_paragraph(clean_report_text(", ".join(str(k) for k in keywords_matched)))
         if keywords_missing:
             doc.add_paragraph("Keywords Missing:")
-            doc.add_paragraph(", ".join(str(k) for k in keywords_missing))
+            doc.add_paragraph(clean_report_text(", ".join(str(k) for k in keywords_missing)))
 
         # Interview Q/A
         doc.add_heading("Interview Questions, Answers, and Feedback", level=2)
@@ -951,9 +1355,18 @@ async def legacy_generate_summary_document(request: DocumentSummaryRequest):
                 q_text = (qa.get("question") or "").strip()
                 a_text = (qa.get("answer") or "").strip()
                 f_text = (qa.get("feedback") or "").strip()
-                doc.add_paragraph(f"Q{idx}: {q_text or '—'}")
-                doc.add_paragraph(f"Answer: {a_text or '—'}")
-                doc.add_paragraph(f"Feedback: {f_text or '—'}")
+                ai_detected, ai_reasons = detect_likely_ai_answer(a_text)
+                if qa.get("ai_detected"):
+                    ai_detected = True
+                    ai_reasons = qa.get("ai_detection_reasons") or ai_reasons
+                doc.add_paragraph(f"Q{idx}: {clean_report_text(q_text) or '-'}")
+                doc.add_paragraph(f"Answer: {clean_report_text(a_text) or '-'}")
+                if ai_detected:
+                    reason_text = "; ".join(str(reason) for reason in ai_reasons) or "likely AI-generated answer pattern"
+                    doc.add_paragraph(f"AI Detection: Likely AI-generated. This answer received 0 credit. Reasons: {clean_report_text(reason_text)}")
+                else:
+                    doc.add_paragraph("AI Detection: No strong AI-generation indicators detected.")
+                doc.add_paragraph(f"Feedback: {clean_report_text(f_text) or '-'}")
                 doc.add_paragraph("")
         else:
             doc.add_paragraph("No interview responses recorded.")
@@ -961,7 +1374,7 @@ async def legacy_generate_summary_document(request: DocumentSummaryRequest):
         # Summary & Recommendations
         doc.add_heading("Overall Interview Summary & Recommendations", level=2)
         summary_text = (request.interview_summary or "").strip()
-        doc.add_paragraph(summary_text or "No summary provided.")
+        add_clean_paragraphs(doc, summary_text, fallback="No summary provided.")
 
         # Footer
         doc.add_paragraph("")
@@ -982,5 +1395,103 @@ async def legacy_generate_summary_document(request: DocumentSummaryRequest):
     except Exception as e:
         logger.error(f"Error generating summary document: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error generating document: {e}")
+
+
+@app.post("/generate_ranking_report")
+async def generate_ranking_report(request: RankingReportRequest):
+    """
+    Generates a DOCX shortlist report containing all applicants for a job,
+    ordered from most qualified to least qualified.
+    """
+    if Document is None:
+        raise HTTPException(
+            status_code=500,
+            detail="python-docx is not installed. Please `pip install python-docx`.",
+        )
+
+    def _safe_filename(name: str) -> str:
+        name = (name or "Job").strip()
+        name = re.sub(r"[^A-Za-z0-9 _-]+", "", name)
+        name = re.sub(r"\s+", "_", name).strip("_")
+        return name or "Job"
+
+    def _fmt_score(value) -> str:
+        try:
+            return f"{int(value)}/100"
+        except Exception:
+            return "-"
+
+    def _fmt_dt(value: str | None) -> str:
+        if not value:
+            return "-"
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed.strftime("%d %b %Y, %H:%M")
+        except Exception:
+            return value
+
+    try:
+        ranked = sorted(
+            request.applicants or [],
+            key=lambda a: int(a.final_score or 0),
+            reverse=True,
+        )
+
+        doc = Document()
+        doc.add_heading("Ranked Applicants Report", level=1)
+        generated_at = _fmt_dt(request.generated_at) if request.generated_at else datetime.now().strftime("%d %b %Y, %H:%M")
+        doc.add_paragraph(f"Generated: {generated_at}")
+        doc.add_paragraph(f"Job: {request.job_title}")
+        doc.add_paragraph(f"Total applicants: {len(ranked)}")
+
+        if not ranked:
+            doc.add_paragraph("No applicants have applied for this job yet.")
+        else:
+            table = doc.add_table(rows=1, cols=8)
+            headers = ["Rank", "Candidate", "Email", "Applied", "Completed", "Final", "Resume", "Interview"]
+            for idx, header in enumerate(headers):
+                table.rows[0].cells[idx].text = header
+
+            for idx, applicant in enumerate(ranked, start=1):
+                row = table.add_row().cells
+                row[0].text = str(idx)
+                row[1].text = applicant.candidate_name or "-"
+                row[2].text = applicant.candidate_email or "-"
+                row[3].text = _fmt_dt(applicant.applied_at)
+                row[4].text = _fmt_dt(applicant.completed_at)
+                row[5].text = _fmt_score(applicant.final_score)
+                row[6].text = _fmt_score(applicant.resume_score)
+                row[7].text = _fmt_score(applicant.interview_score)
+
+            top = ranked[0]
+            doc.add_heading("Conclusion", level=2)
+            conclusion = (
+                f"The #1 ranked applicant is {top.candidate_name} with a final score of {_fmt_score(top.final_score)}. "
+                f"Their resume score is {_fmt_score(top.resume_score)} and their interview score is {_fmt_score(top.interview_score)}."
+            )
+            assessment = (top.qualification_assessment or "").strip()
+            if assessment:
+                conclusion += f" Summary: {assessment}"
+            elif top.interview_summary:
+                conclusion += f" Summary: {top.interview_summary.strip()}"
+            doc.add_paragraph(conclusion)
+
+        doc.add_paragraph("")
+        footer_para = doc.add_paragraph("Generated automatically by Yaseen's AI Hiring Tool.")
+        footer_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+        buffer = io.BytesIO()
+        doc.save(buffer)
+        buffer.seek(0)
+
+        filename = f"{_safe_filename(request.job_title)}_Ranked_Applicants_Report.docx"
+        return StreamingResponse(
+            buffer,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+    except Exception as e:
+        logger.error(f"Error generating ranking report: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Error generating ranking report: {e}")
 
 

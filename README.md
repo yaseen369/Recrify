@@ -1,70 +1,87 @@
-# Getting Started with Create React App
+# Recrify: AI Hiring Tool
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+Recrify helps HR teams screen candidates faster. It scores resumes against a job's requirements with an LLM, runs a live AI interview with each candidate, and ranks everyone by a weighted final score.
 
-## Available Scripts
+Graduation project, B.Sc. Software Engineering, Near East University (2026). Supervisor: Prof. Dr. Fadi Al-Turjman.
 
-In the project directory, you can run:
+| Candidate portal | HR dashboard |
+| --- | --- |
+| ![Candidate portal](docs/candidate-portal.png) | ![HR dashboard](docs/hr-dashboard.png) |
 
-### `npm start`
+## Features
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+**For candidates**
+- Pick a job and read its requirements
+- Upload a resume (PDF, DOCX or TXT) and get an ATS-style evaluation: match score, strengths, gaps and missing keywords
+- Take a live AI interview over WebSockets, answering by text or voice, with feedback on each answer and a final summary
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+**For HR**
+- Create jobs with a description, question count, time limit and resume/interview scoring weights
+- Rank candidates by weighted final score and shortlist the top N
+- Download a DOCX evaluation report per candidate (scores, ATS details, interview Q&A and feedback)
+- Load demo data (3 jobs, 20 applicants) to try the ranking and reports
 
-### `npm test`
+## Tech stack
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+| Layer | Technology |
+| --- | --- |
+| Frontend | React |
+| Backend | Python, FastAPI, WebSockets |
+| Database | PostgreSQL with SQLAlchemy |
+| AI | Hugging Face Inference API (OpenAI-compatible chat completion) |
+| Documents | PyPDF2 for resume parsing, python-docx for reports |
+| Voice (optional) | SpeechRecognition, pydub |
 
-### `npm run build`
+## How it works
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+1. The candidate uploads a resume. The backend extracts the text and asks the LLM for a structured JSON evaluation against the job requirements.
+2. The interview runs on `/ws/interview`. The backend keeps per-session state, generates each question, scores the answer and sends feedback, then closes with a summary.
+3. Final score = resume score × resume weight + interview score × interview weight, using the weights HR set for the job.
+4. HR views the ranked list and exports a DOCX report through `/generate_summary_document`.
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
+## Run it locally
 
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
+Requirements: Python 3.10+, Node.js 18+, PostgreSQL 14+.
 
-### `npm run eject`
+**1. Database**
 
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
+```sql
+CREATE DATABASE ai_interview_db;
+```
 
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
+**2. Backend**
 
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
+Create `backend/.env`:
 
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
+```env
+HF_API_KEY=your_hugging_face_token
+HF_MODEL_NAME=meta-llama/Meta-Llama-3-8B-Instruct
+DATABASE_URL=postgresql://postgres:YOUR_PASSWORD@localhost:5432/ai_interview_db
+```
 
-## Learn More
+```bash
+cd backend
+python -m venv venv
+venv\Scripts\activate        # Windows (macOS/Linux: source venv/bin/activate)
+pip install -r requirements.txt
+python seed_demo_data.py     # optional demo data
+uvicorn main:app --reload    # http://127.0.0.1:8000
+```
 
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
+**3. Frontend**
 
-To learn React, check out the [React documentation](https://reactjs.org/).
+```bash
+cd frontend
+npm install
+npm start                    # http://localhost:3000
+```
 
-### Code Splitting
+The HR login (`hr` / `123456`) is a demo credential for local testing only.
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
+## Testing
 
-### Analyzing the Bundle Size
+Covered by documented functional test cases and a user acceptance checklist, including scoring math, interview question limits, invalid and empty uploads, report contents, WebSocket reconnects and HR shortlisting. Frontend unit tests run with `npm test`.
 
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
+## Author
 
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+Yaseen Abdelrhman · [GitHub](https://github.com/yaseen369) · [LinkedIn](https://www.linkedin.com/in/yaseen-abdelrhman-905aaa253)
