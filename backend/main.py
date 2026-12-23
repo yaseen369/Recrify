@@ -19,6 +19,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from PyPDF2 import PdfReader
 from pydantic import BaseModel
 import base64
+import tempfile
 import re
 
 
@@ -49,6 +50,10 @@ origins = [
     "http://127.0.0.1:3004",
 ]
 
+# Extra allowed origins for the deployed frontend, comma separated,
+# e.g. ALLOWED_ORIGINS=https://recrify.pages.dev,https://recrify.example.com
+origins += [o.strip().rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -64,7 +69,7 @@ r = sr.Recognizer()
 # --- HuggingFace API Configuration (replaces Gemini) ---
 HF_API_KEY = os.getenv("HF_API_KEY")
 HF_MODEL_NAME = os.getenv("HF_MODEL_NAME", "HuggingFaceH4/zephyr-7b-beta")
-HF_API_URL = "https://router.huggingface.co/v1/chat/completions"
+HF_API_URL = os.getenv("HF_API_URL", "https://router.huggingface.co/v1/chat/completions")
 
 if not HF_API_KEY:
     logger.critical("HF_API_KEY not found in .env file or environment variables. Please set it correctly.")
@@ -133,9 +138,29 @@ Important:
 
     try:
         return json.loads(cleaned)
+    except json.JSONDecodeError:
+        pass
+
+    # Smaller models sometimes wrap the JSON in extra text; parse the outermost {...} block
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    try:
+        if start == -1 or end <= start:
+            raise json.JSONDecodeError("No JSON object found", cleaned, 0)
+        return json.loads(cleaned[start:end + 1])
     except json.JSONDecodeError as e:
         logger.error(f"Failed to parse JSON from HuggingFace response: {e}. Raw text: {text}")
         raise HTTPException(status_code=500, detail="AI response was not valid JSON. Please try again.")
+
+
+# --- Health check (used by hosting platforms) ---
+@app.get("/")
+@app.get("/health")
+async def health():
+    return {"status": "ok", "service": "recrify-backend", "ai_configured": bool(HF_API_KEY)}
+
+
+# Largest resume upload accepted, in megabytes
+MAX_UPLOAD_MB = float(os.getenv("MAX_UPLOAD_MB", "5"))
 
 
 # --- Helper functions for text extraction from resume files ---
@@ -186,9 +211,14 @@ async def upload_resume(
     temp_file_path = None
 
     try:
-        temp_file_path = f"temp_resume_{os.urandom(8).hex()}.{file_extension}"
+        if file_extension not in ("pdf", "docx", "txt"):
+            raise HTTPException(status_code=400, detail="Unsupported file type. Please upload PDF, DOCX, or TXT.")
+        file_bytes = await file.read()
+        if len(file_bytes) > MAX_UPLOAD_MB * 1024 * 1024:
+            raise HTTPException(status_code=413, detail=f"Resume file is too large. The limit is {MAX_UPLOAD_MB:g} MB.")
+        temp_file_path = os.path.join(tempfile.gettempdir(), f"temp_resume_{os.urandom(8).hex()}.{file_extension}")
         with open(temp_file_path, "wb") as buffer:
-            buffer.write(await file.read())
+            buffer.write(file_bytes)
         logger.info(f"Temporary file saved at: {temp_file_path}")
 
         if file_extension == "pdf":

@@ -25,8 +25,10 @@
   import { SEEDED_APPLICATIONS, SEEDED_JOBS } from "./seedData";
   import "./App.css";
 
-  const API_BASE = "http://127.0.0.1:8000";
-  const WS_URL = "ws://127.0.0.1:8000/ws/interview";
+  // Backend address. Set REACT_APP_API_BASE at build time for the live site
+  // (e.g. https://your-backend.example.com). Defaults to the local backend.
+  const API_BASE = (process.env.REACT_APP_API_BASE || "http://127.0.0.1:8000").replace(/\/+$/, "");
+  const WS_URL = process.env.REACT_APP_WS_URL || `${API_BASE.replace(/^http/, "ws")}/ws/interview`;
 
   const LS_JOBS_KEY = "ai_hiring_jobs_v2";
   const LS_APPS_KEY = "ai_hiring_applications_v2";
@@ -977,7 +979,7 @@ export default function App() {
       try {
         res = await fetch(`${API_BASE}/upload_resume`, { method: "POST", body: fd });
       } catch {
-        throw new Error("Could not connect to the backend at http://127.0.0.1:8000. Make sure the backend server is running.");
+        throw new Error(`Could not connect to the backend at ${API_BASE}. Make sure the backend server is running.`);
       }
       if (!res.ok) throw new Error((await res.text()) || "Failed to upload resume.");
 
