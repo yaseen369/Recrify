@@ -52,12 +52,22 @@ origins = [
 
 # Extra allowed origins for the deployed frontend, comma separated,
 # e.g. ALLOWED_ORIGINS=https://recrify.pages.dev,https://recrify.example.com
-origins += [o.strip().rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+_extra_origins = [o.strip().strip("\"'`").rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip().strip("\"'`")]
+origins += _extra_origins
+
+# Also allow Cloudflare Pages preview links of an allowed *.pages.dev site,
+# e.g. https://redesign.recrify.pages.dev when https://recrify.pages.dev is allowed.
+_origin_patterns = [r"https?://(localhost|127\.0\.0\.1):\d+"]
+for _o in _extra_origins:
+    _m = re.match(r"^https://([a-z0-9-]+\.pages\.dev)$", _o, flags=re.IGNORECASE)
+    if _m:
+        _origin_patterns.append(r"https://[a-z0-9-]+\." + re.escape(_m.group(1).lower()))
+ORIGIN_REGEX = "|".join(f"(?:{p})" for p in _origin_patterns)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1):\d+",
+    allow_origin_regex=ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -67,14 +77,68 @@ app.add_middleware(
 r = sr.Recognizer()
 
 # --- HuggingFace API Configuration (replaces Gemini) ---
-HF_API_KEY = os.getenv("HF_API_KEY")
-HF_MODEL_NAME = os.getenv("HF_MODEL_NAME", "HuggingFaceH4/zephyr-7b-beta")
-HF_API_URL = os.getenv("HF_API_URL", "https://router.huggingface.co/v1/chat/completions")
+DEFAULT_AI_URL = "https://router.huggingface.co/v1/chat/completions"
+DEFAULT_AI_MODEL = "HuggingFaceH4/zephyr-7b-beta"
+
+
+def _clean_env(name: str, default: str | None = None) -> str | None:
+    """Read an environment variable, ignoring stray spaces and quotes pasted into host settings."""
+    value = os.getenv(name)
+    if value is None:
+        return default
+    value = value.strip()
+    # The whole line "NAME=value" was pasted as the value
+    value = re.sub(rf"^{re.escape(name)}\s*=\s*", "", value, flags=re.IGNORECASE).strip()
+    while len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'`":
+        value = value[1:-1].strip()
+    value = value.strip("\"'` ")
+    return value or default
+
+
+def _normalize_ai_url(url: str | None) -> str:
+    url = (url or "").strip()
+    if not url:
+        return DEFAULT_AI_URL
+    if not re.match(r"^https?://", url, flags=re.IGNORECASE):
+        # A host pasted without the scheme, e.g. "api.cloudflare.com/client/v4/..."
+        url = "https://" + url.lstrip("/")
+    return url
+
+
+HF_API_KEY = _clean_env("HF_API_KEY")
+HF_MODEL_NAME = _clean_env("HF_MODEL_NAME", DEFAULT_AI_MODEL)
+HF_API_URL = _normalize_ai_url(_clean_env("HF_API_URL"))
+AI_URL_PROBLEM = None
+if re.search(r"YOUR_ACCOUNT_ID|<ACCOUNT_ID>|\{account_id\}", HF_API_URL, flags=re.IGNORECASE):
+    AI_URL_PROBLEM = "HF_API_URL still contains the account ID placeholder. Replace it with your real Cloudflare Account ID."
+elif not re.match(r"^https?://[^/\s]+\.[^/\s]+", HF_API_URL):
+    AI_URL_PROBLEM = "HF_API_URL is not a valid web address. It should start with https://"
 
 if not HF_API_KEY:
     logger.critical("HF_API_KEY not found in .env file or environment variables. Please set it correctly.")
 else:
-    logger.info(f"Using HuggingFace model: {HF_MODEL_NAME}")
+    logger.info(f"Using AI model: {HF_MODEL_NAME}")
+if AI_URL_PROBLEM:
+    logger.critical(f"AI endpoint problem: {AI_URL_PROBLEM}")
+else:
+    logger.info(f"Using AI endpoint host: {HF_API_URL.split('/')[2]}")
+
+# Used once when the main model is retired or unknown. Defaults to a Cloudflare Workers AI
+# model when the endpoint is Cloudflare; set HF_FALLBACK_MODEL to override, or "none" to turn off.
+_fallback = _clean_env("HF_FALLBACK_MODEL")
+if _fallback is None and "api.cloudflare.com" in HF_API_URL:
+    _fallback = "@cf/mistralai/mistral-small-3.1-24b-instruct"
+HF_FALLBACK_MODEL = None if (_fallback or "").lower() in ("", "none", "off") or _fallback == HF_MODEL_NAME else _fallback
+_ACTIVE_MODEL = {"name": HF_MODEL_NAME}
+
+_MODEL_ERROR_RE = re.compile(
+    r"deprecat|retired|no longer (available|supported)|(unknown|invalid|unsupported) model|model[^.]{0,60}(not found|does not exist|not supported|not available)|no such model|No route for that URI",
+    re.IGNORECASE,
+)
+
+
+def _is_model_error(status_code: int, body: str) -> bool:
+    return status_code in (400, 404, 410, 422) and bool(_MODEL_ERROR_RE.search(body or ""))
 
 
 async def hf_generate_text(prompt: str, max_new_tokens: int = 512, temperature: float = 0.7) -> str:
@@ -82,7 +146,9 @@ async def hf_generate_text(prompt: str, max_new_tokens: int = 512, temperature: 
     Calls HuggingFace Router (OpenAI-compatible chat endpoint) and returns generated text.
     """
     if not HF_API_KEY:
-        raise RuntimeError("HF_API_KEY is not configured.")
+        raise HTTPException(status_code=503, detail="The AI service is not configured on the server (HF_API_KEY is missing).")
+    if AI_URL_PROBLEM:
+        raise HTTPException(status_code=503, detail=f"The AI service is not configured correctly on the server: {AI_URL_PROBLEM}")
 
     headers = {
         "Authorization": f"Bearer {HF_API_KEY}",
@@ -90,7 +156,7 @@ async def hf_generate_text(prompt: str, max_new_tokens: int = 512, temperature: 
     }
 
     payload = {
-        "model": HF_MODEL_NAME,
+        "model": _ACTIVE_MODEL["name"],
         "messages": [
             {"role": "user", "content": prompt}
         ],
@@ -100,6 +166,20 @@ async def hf_generate_text(prompt: str, max_new_tokens: int = 512, temperature: 
 
     async with httpx.AsyncClient(timeout=60.0) as client:
         response = await client.post(HF_API_URL, headers=headers, json=payload)
+        if (
+            response.status_code >= 400
+            and HF_FALLBACK_MODEL
+            and payload["model"] != HF_FALLBACK_MODEL
+            and _is_model_error(response.status_code, response.text)
+        ):
+            logger.error(
+                f"AI model '{payload['model']}' was rejected ({response.status_code}): {response.text[:300]}. "
+                f"Retrying with fallback model '{HF_FALLBACK_MODEL}'. Update HF_MODEL_NAME to stop this retry."
+            )
+            payload["model"] = HF_FALLBACK_MODEL
+            response = await client.post(HF_API_URL, headers=headers, json=payload)
+            if response.status_code < 400:
+                _ACTIVE_MODEL["name"] = HF_FALLBACK_MODEL
         if response.status_code >= 400:
             logger.error(f"HuggingFace API error: {response.status_code} - {response.text}")
             raise HTTPException(status_code=500, detail=f"HuggingFace API error: {response.text}")
@@ -156,7 +236,14 @@ Important:
 @app.get("/")
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "recrify-backend", "ai_configured": bool(HF_API_KEY)}
+    return {
+        "status": "ok",
+        "service": "recrify-backend",
+        "ai_configured": bool(HF_API_KEY) and not AI_URL_PROBLEM,
+        "ai_key_set": bool(HF_API_KEY),
+        "ai_url_problem": AI_URL_PROBLEM,
+        "ai_model": _ACTIVE_MODEL["name"],
+    }
 
 
 # Largest resume upload accepted, in megabytes
