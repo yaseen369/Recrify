@@ -23,3 +23,6 @@ venv/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Production backend address (not a secret; it ends up in the built site anyway)
+!.env.production
