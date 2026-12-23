@@ -3,18 +3,23 @@
 Recrify runs as two parts:
 
 - **Frontend** (React, `frontend/`): a static site. Suggested host: Cloudflare Pages (free).
-- **Backend** (FastAPI + WebSockets, `backend/`): a Docker web service. Suggested host: Render free web service.
+- **Backend** (FastAPI + WebSockets, `backend/`): a Docker web service. Suggested host: Railway free plan (no card needed).
 
 No database is needed to run the app. Jobs, applications and the HR view are stored in the
 visitor's browser (localStorage). PostgreSQL is only used by `backend/seed_demo_data.py`.
 
 Never commit API keys. Put them only in the host's secret / environment settings.
 
-## 1. Backend on Render
+## 1. Backend on Railway
 
-1. New > Web Service > connect the GitHub repo `yaseen369/Recrify`.
-2. Root directory: `backend`. Runtime: Docker (uses `backend/Dockerfile`). Instance type: Free.
-3. Environment variables:
+1. Sign up at railway.com with your GitHub account, so Railway can verify you.
+   Unverified trial accounts get restricted outbound network access, which blocks the AI calls.
+2. New Project > Deploy from GitHub repo > `yaseen369/Recrify`.
+3. In the service's Settings:
+   - Root Directory: `backend` (Railway builds `backend/Dockerfile`).
+   - Healthcheck Path: `/health`.
+   - Networking > Generate Domain. This gives the public address, ending in `.up.railway.app`.
+4. In the service's Variables:
 
 | Name | Value |
 | --- | --- |
@@ -24,10 +29,16 @@ Never commit API keys. Put them only in the host's secret / environment settings
 | `ALLOWED_ORIGINS` | Frontend address, e.g. `https://recrify.pages.dev` |
 | `MAX_UPLOAD_MB` | Optional, default `5` |
 
-4. Health check path: `/health`. After deploy, opening `https://<service>.onrender.com/health`
-   should show `{"status":"ok", ..., "ai_configured": true}`.
+Railway sets `PORT` itself; the Dockerfile uses it.
 
-The free instance sleeps after 15 minutes without traffic and takes about a minute to wake up.
+5. After deploy, opening `https://<service>.up.railway.app/health` should show
+   `{"status":"ok", ..., "ai_configured": true}`.
+
+The free plan includes $5 of usage a month. The service sleeps after a few minutes without
+traffic and wakes on the next request. The backend uses about 85 MB of memory in testing.
+
+Other hosts work the same way with this Dockerfile, for example a Render web service
+(root directory `backend`, Docker runtime), though Render asks for card verification.
 
 ### AI provider options
 
@@ -47,7 +58,7 @@ The backend calls any OpenAI-compatible chat completions endpoint.
 1. Workers & Pages > Create > Pages > connect `yaseen369/Recrify`.
 2. Framework preset: Create React App. Root directory: `frontend`.
    Build command: `npm run build`. Output directory: `build`.
-3. Environment variable: `REACT_APP_API_BASE=https://<service>.onrender.com` (no trailing slash needed).
+3. Environment variable: `REACT_APP_API_BASE=https://<service>.up.railway.app` (no trailing slash needed).
    The WebSocket address is derived from it (`wss://.../ws/interview`).
 4. After the first deploy, put the Pages address into the backend's `ALLOWED_ORIGINS`.
 
