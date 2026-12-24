@@ -94,7 +94,7 @@ export default function JobBoardPage({ demoJobs }) {
         <div className="container">
           <span className="eyebrow">{t("For job seekers")}</span>
           <h1>{t("Find your next job")}</h1>
-          <p className="hero-lead">{t("Browse open roles from companies hiring on Recrify. Apply in minutes with your resume and a short interview, in Arabic or English.")}</p>
+          <p className="hero-lead">{t("Browse open roles from companies hiring on Recrify. Apply in minutes with your resume and a short interview.")}</p>
           <div className="search-bar board-filters" role="search">
             <div className="search-input">
               <FiSearch aria-hidden="true" />
@@ -119,7 +119,7 @@ export default function JobBoardPage({ demoJobs }) {
               </select>
             )}
             <select className="input" aria-label={t("Filter by language")} value={lang} onChange={(e) => setLang(e.target.value)}>
-              <option value="all">{t("Arabic and English roles")}</option>
+              <option value="all">{t("All languages")}</option>
               <option value="en">{t("English roles")}</option>
               <option value="ar">{t("Arabic roles")}</option>
             </select>

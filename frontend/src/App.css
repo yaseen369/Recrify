@@ -893,3 +893,18 @@ h1, h2, h3 { font-family: var(--head); letter-spacing: -0.015em; }
 .auth-links a { color: rgba(255, 255, 255, 0.78); }
 .auth-card { border: 0; box-shadow: 0 30px 60px -24px rgba(0, 0, 0, 0.55); }
 .form-card .grid-2 + .field { margin-top: 16px; }
+
+/* Account menu in the workspace top bar */
+.account-menu { position: relative; }
+.account-btn { display: inline-flex; align-items: center; gap: 8px; padding: 4px 8px 4px 4px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); cursor: pointer; font: inherit; }
+.account-btn:hover { border-color: var(--primary); }
+.account-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-pop { position: absolute; inset-inline-end: 0; top: calc(100% + 8px); min-width: 260px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 6px; z-index: 40; display: flex; flex-direction: column; }
+.account-who { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px 12px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.account-who .small { word-break: break-word; }
+.account-pop [role="menuitem"] { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; font-weight: 550; text-align: start; cursor: pointer; text-decoration: none; }
+.account-pop [role="menuitem"]:hover { background: var(--surface-2); }
+.account-pop [role="menuitem"].danger-text { color: var(--low); }
+.link-btn-plain { background: none; border: 0; cursor: pointer; font: inherit; }
+.delete-mine { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 12px; }
+.status-card .row-actions { display: flex; flex-wrap: wrap; gap: 8px; text-align: start; white-space: normal; }

@@ -283,7 +283,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
                 placeholder="+966 5x xxx xxxx"
               />
             </Field>
-            <Field label={t("Interview language")} htmlFor="language" hint={t("Questions and feedback will be in this language. Your resume can be in Arabic or English.")}>
+            <Field label={t("Interview language")} htmlFor="language" hint={t("Questions and feedback will be in this language.")}>
               <select
                 id="language" className="input"
                 value={candidate.language}
@@ -314,7 +314,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
         {step === 1 && (
           <div className="card form-card">
             <h2>{t("Upload your resume")}</h2>
-            <p className="muted">{t("We'll compare it with the role's requirements. PDF, Word (.docx) or text, up to {max} MB, in Arabic or English.", { max: MAX_MB })}</p>
+            <p className="muted">{t("We'll compare it with the role's requirements. PDF, Word (.docx) or text, up to {max} MB.", { max: MAX_MB })}</p>
 
             {!file ? (
               <div
@@ -450,6 +450,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
                   <CopyButton text={statusLink} label={t("Copy status link")} className="btn btn-ghost btn-sm" />
                 </div>
                 <span className="muted small">{t("Save this link to check where your application stands at any time.")}</span>
+                <span className="muted small">{t("You can also delete your application there whenever you like.")}</span>
               </div>
             )}
             <div className="next-steps">

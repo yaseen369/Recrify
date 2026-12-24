@@ -110,7 +110,7 @@ export default function CareersPage({ company, jobs }) {
           <div className="how-step">
             <span className="how-icon"><FiUploadCloud /></span>
             <h3>{t("1. Share your resume")}</h3>
-            <p className="muted">{t("Add your details and upload a PDF, Word or text resume, in Arabic or English.")}</p>
+            <p className="muted">{t("Add your details and upload a PDF, Word or text resume.")}</p>
           </div>
           <div className="how-step">
             <span className="how-icon"><FiMessageCircle /></span>

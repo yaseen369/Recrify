@@ -18,7 +18,7 @@ export default function LandingPage({ onTryDemo, demoJobs }) {
     navigate(q ? `/jobs?q=${encodeURIComponent(q)}` : "/jobs");
   };
   const features = [
-    { icon: <FiGlobe />, title: t("Arabic and English"), text: t("Candidates apply and interview in Arabic or English, with Arabic or English resumes. Your team works in either language.") },
+    { icon: <FiGlobe />, title: t("Interviews in their language"), text: t("Each candidate picks the language for their interview and resume. Your team reviews everyone in one place.") },
     { icon: <FiMessageCircle />, title: t("A first interview for every applicant"), text: t("Each candidate answers a short interview about their own resume, by typing or speaking, at a time that suits them.") },
     { icon: <FiSliders />, title: t("Scores you can check"), text: t("See why each candidate scored as they did: which requirements they meet, the evidence from their resume, and how each answer was judged.") },
     { icon: <FiUsers />, title: t("You make the decision"), text: t("Shortlist, reject or hire with one click, keep notes, and email candidates. The AI suggests; your team decides.") },
@@ -30,7 +30,7 @@ export default function LandingPage({ onTryDemo, demoJobs }) {
       <section className="hero landing-hero">
         <div className="container">
           <span className="hero-eyebrow">{t("AI hiring, explained")}</span>
-          <h1>{t("Jobs and hiring,")} <span className="hl">{t("in Arabic and English")}</span></h1>
+          <h1>{t("Jobs")} <span className="hl">{t("and hiring")}</span></h1>
           <p className="hero-lead">{t("Find a job and apply in minutes, or hire the right people faster.")}</p>
           <ul className="trust">
             <li>{t("Free to apply and to post")}</li>
@@ -64,7 +64,7 @@ export default function LandingPage({ onTryDemo, demoJobs }) {
           </div>
           <ul className="hero-stats">
             <li><b>{roles.length}</b><span>{t("open roles")}</span></li>
-            <li><b>2</b><span>{t("languages, Arabic and English")}</span></li>
+            <li><b>{new Set(roles.map((r) => r.company.slug)).size}</b><span>{t("companies hiring")}</span></li>
             <li><b>{t("Free")}</b><span>{t("for job seekers and companies")}</span></li>
           </ul>
         </div>

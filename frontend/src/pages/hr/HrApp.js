@@ -11,6 +11,7 @@ import SourcingSection from "./SourcingSection";
 import SettingsSection from "./SettingsSection";
 import MessagesSection from "./MessagesSection";
 import { BackButton } from "../../components/BackButton";
+import AccountMenu from "../../components/AccountMenu";
 
 const NAV_KEYS = ["overview", "jobs", "candidates", "sourcing", "messages", "settings"];
 
@@ -100,8 +101,7 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
           <h1>{nav.find((n) => n.key === section)?.label}</h1>
           <div className="hr-topbar-right">
             <LanguageSwitch compact />
-            <span className="avatar" aria-hidden="true">{(company.name || "R").trim()[0]?.toUpperCase()}</span>
-            <span className="hide-mobile small" dir="auto">{company.name}</span>
+            <AccountMenu company={company} session={session} onSettings={() => go("settings")} onSwitch={() => onSignOut("switch")} onSignOut={() => onSignOut()} />
           </div>
         </header>
         <div className="hr-content">

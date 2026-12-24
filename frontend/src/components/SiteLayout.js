@@ -52,7 +52,14 @@ export function SiteHeader({ minimal = false, children, company, variant = "prod
               <a href="#/jobs" className="nav-link">{t("Find a job")}</a>
               <a href="#/signup" className="nav-link hide-mobile">{t("Post a job")}</a>
               {signedIn
-                ? <a href="#/hr" className="btn btn-ghost btn-sm">{t("Open workspace")}</a>
+                ? (
+                  <>
+                    <a href="#/hr" className="btn btn-ghost btn-sm">{t("Open workspace")}</a>
+                    <button type="button" className="nav-link link-btn-plain hide-mobile" onClick={() => window.dispatchEvent(new Event("recrify:signout"))}>
+                      {signedIn.kind === "demo" ? t("Leave demo") : t("Sign out")}
+                    </button>
+                  </>
+                )
                 : <a href="#/login" className="btn btn-ghost btn-sm"><FiLock /> {t("Sign in")}</a>}
             </>
           )}

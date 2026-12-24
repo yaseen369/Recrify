@@ -78,14 +78,24 @@ function Routes() {
     if (reason === "expired") {
       setNotice(t("You were signed out. Please sign in again."));
       navigate("/login");
+    } else if (reason === "switch") {
+      setNotice(t("You're signed out. Sign in with another account."));
+      navigate("/login");
     } else if (reason === "deleted") {
-      setNotice("");
-      navigate("/");
+      setNotice(t("Your company account and all its data were deleted."));
+      navigate("/login");
     } else {
       setNotice("");
       navigate("/");
     }
   }, [setSession]);
+
+  // The Sign out button in the site's top bar (outside the workspace) asks for this.
+  useEffect(() => {
+    const onSignOutEvent = () => signOut();
+    window.addEventListener("recrify:signout", onSignOutEvent);
+    return () => window.removeEventListener("recrify:signout", onSignOutEvent);
+  }, [signOut]);
 
   const companyWs = useCompanyWorkspace(session?.kind === "company" ? session : null, signOut);
 

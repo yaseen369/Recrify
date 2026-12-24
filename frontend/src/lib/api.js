@@ -103,6 +103,7 @@ export const publicApi = {
   apply: (slug, jobId, body) => apiRequest(`/api/public/companies/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(jobId)}/applications`, { method: "POST", body }),
   status: (code) => apiRequest(`/api/public/applications/${encodeURIComponent(code)}`),
   message: (body) => apiRequest("/api/public/messages", { method: "POST", body }),
+  deleteApplication: (code, body) => apiRequest(`/api/public/applications/${encodeURIComponent(code)}/delete`, { method: "POST", body }),
 };
 
 export async function pingBackend() {

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { FiAlertTriangle } from "react-icons/fi";
+import { FiAlertTriangle, FiLogOut, FiRepeat } from "react-icons/fi";
 import { ConfirmDialog, CopyButton, Field, Spinner } from "../../components/ui";
 import { useToast } from "../../components/Toasts";
 import { accountApi } from "../../lib/api";
@@ -27,6 +27,8 @@ export default function SettingsSection({ ws, company, session, onSessionChange,
         <div className="path-actions">
           <a className="btn btn-primary" href="#/signup">{t("Create a company account")}</a>
           <button className="btn btn-secondary" onClick={() => setResetOpen(true)}>{t("Reset the demo")}</button>
+          <button className="btn btn-ghost" onClick={() => onSignOut("switch")}>{t("Sign in to another account")}</button>
+          <button className="btn btn-ghost danger-text" onClick={() => onSignOut()}>{t("Leave demo")}</button>
         </div>
         <ConfirmDialog
           open={resetOpen}
@@ -86,6 +88,15 @@ export default function SettingsSection({ ws, company, session, onSessionChange,
 
   return (
     <div className="stack-lg settings">
+      <section className="panel stack account-panel">
+        <h2>{t("Your account")}</h2>
+        <p className="muted small">{t("Signed in as")} <strong className="ltr-inline">{session?.company?.email || company.email}</strong></p>
+        <div className="path-actions">
+          <button className="btn btn-secondary" onClick={() => onSignOut("switch")}><FiRepeat aria-hidden="true" /> {t("Switch account")}</button>
+          <button className="btn btn-ghost danger-text" onClick={() => onSignOut()}><FiLogOut aria-hidden="true" /> {t("Sign out")}</button>
+        </div>
+        <p className="muted small">{t("To delete your company and all its data, see Delete account at the bottom of this page.")}</p>
+      </section>
       <form className="panel stack" onSubmit={saveProfile}>
         <h2>{t("Company")}</h2>
         <Field label={t("Company name")} htmlFor="set-name">

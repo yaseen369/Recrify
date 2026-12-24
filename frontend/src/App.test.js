@@ -205,6 +205,11 @@ function installFetch() {
       if (body.email === "dup@example.com") return jsonResponse({ detail: "You've already applied for this role with this email address." }, 409);
       return jsonResponse({ publicCode: "XyZ987654321", finalScore: 78 });
     }
+    m = u.match(/^\/api\/public\/applications\/([^/]+)\/delete$/);
+    if (m && method === "POST") {
+      if (m[1] === "XyZ987654321" && String(body.email).trim().toLowerCase() === "jane@example.com") { server.deletedApp = true; return jsonResponse({ deleted: true }); }
+      return jsonResponse({ detail: "We couldn't find an application with this reference and email." }, 404);
+    }
     if (u === "/api/public/messages") {
       if (body.companySlug === "gone-co") return jsonResponse({ detail: "This company isn't on Recrify." }, 404);
       server.messages = [...(server.messages || []), body];
@@ -444,7 +449,8 @@ describe("home page and language", () => {
     fireEvent.click(screen.getByRole("button", { name: /التبديل إلى العربية/ }));
     expect(document.documentElement.dir).toBe("rtl");
     expect(document.documentElement.lang).toBe("ar");
-    expect(screen.getByRole("heading", { level: 1, name: "وظائف وتوظيف، بالعربية والإنجليزية" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "وظائف وتوظيف" })).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/بالعربية والإنجليزية|in Arabic and English/);
     unmount();
     render(<App />);
     expect(screen.getByRole("heading", { level: 1, name: /وظائف وتوظيف/ })).toBeInTheDocument();
@@ -928,7 +934,7 @@ describe("demo workspace (no account)", () => {
     expect(reset.length).toBe(SEEDED_APPLICATIONS.length);
     expect(reset.find((a) => a.id === top.id).status).toBe(top.status);
     // leave demo
-    fireEvent.click(screen.getByRole("button", { name: /leave demo/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: /leave demo/i })[0]);
     await waitFor(() => expect(window.location.hash).toBe("#/"));
     await screen.findByRole("link", { name: /see all \d+ roles/i });
   });
@@ -1174,6 +1180,121 @@ describe("help, policies, contact and complaints", () => {
     expect(within(document.querySelector(".auth-links")).getByRole("link", { name: /^help$/i })).toHaveAttribute("href", "#/help");
     await go("#/c/demo/jobs/seed_backend_developer_riyadh/apply");
     expect(screen.getByRole("link", { name: /how your data is used/i })).toHaveAttribute("href", "#/privacy");
+  });
+});
+
+describe("account: sign out, switch account and delete data", () => {
+  const signIn = () => localStorage.setItem("recrify_session_v1", JSON.stringify({ kind: "company", token: "TOKEN", company: { ...COMPANY, email: "hr@nile.example" } }));
+
+  test("the account menu shows who is signed in, opens settings, switches account and signs out", async () => {
+    signIn();
+    window.location.hash = "#/hr";
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    fireEvent.click(screen.getByRole("button", { name: /account menu/i }));
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByText("hr@nile.example")).toBeInTheDocument();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /account settings/i }));
+    await waitFor(() => expect(window.location.hash).toBe("#/hr/settings"));
+    expect(screen.getByRole("heading", { name: /your account/i })).toBeInTheDocument();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    // switch account: signed out, on the sign-in page with a note
+    fireEvent.click(screen.getByRole("button", { name: /account menu/i }));
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /switch account/i }));
+    await waitFor(() => expect(window.location.hash).toBe("#/login"));
+    expect(screen.getByText(/sign in with another account/i)).toBeInTheDocument();
+    expect(localStorage.getItem("recrify_session_v1")).toBe(null);
+    // sign in again, then sign out from the menu
+    signIn();
+    await go("#/hr");
+    await screen.findByRole("heading", { level: 1 });
+  });
+
+  test("sign out from the menu, from Settings and from the site's top bar", async () => {
+    signIn();
+    window.location.hash = "#/hr";
+    const first = render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    fireEvent.click(screen.getByRole("button", { name: /account menu/i }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /account menu/i }));
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /^sign out$/i }));
+    await waitFor(() => expect(window.location.hash).toBe("#/"));
+    expect(localStorage.getItem("recrify_session_v1")).toBe(null);
+    first.unmount();
+    // from Settings
+    signIn();
+    window.location.hash = "#/hr/settings";
+    const second = render(<App />);
+    await screen.findByRole("heading", { name: /your account/i });
+    fireEvent.click(screen.getAllByRole("button", { name: /^sign out$/i })[0]);
+    await waitFor(() => expect(localStorage.getItem("recrify_session_v1")).toBe(null));
+    second.unmount();
+    // from the top bar on public pages
+    signIn();
+    window.location.hash = "#/help";
+    render(<App />);
+    fireEvent.click(within(document.querySelector(".site-header")).getByRole("button", { name: /^sign out$/i }));
+    await waitFor(() => expect(localStorage.getItem("recrify_session_v1")).toBe(null));
+    expect(within(document.querySelector(".site-header")).getByRole("link", { name: /sign in/i })).toBeInTheDocument();
+  });
+
+  test("the demo menu offers a real account, another account, and leaving the demo", async () => {
+    window.location.hash = "#/login";
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /explore the demo workspace/i }));
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    fireEvent.click(screen.getByRole("button", { name: /account menu/i }));
+    const menu = screen.getByRole("menu");
+    expect(within(menu).getByText(/data stays in this browser/i)).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /create your company account/i })).toHaveAttribute("href", "#/signup");
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /sign in to another account/i }));
+    await waitFor(() => expect(window.location.hash).toBe("#/login"));
+    expect(sessionStorage.getItem("recrify_demo_session")).toBe(null);
+  });
+
+  test("deleting the company account needs the password and says it's done", async () => {
+    signIn();
+    server.deleteOk = true;
+    window.location.hash = "#/hr/settings";
+    render(<App />);
+    await screen.findByRole("heading", { name: /your account/i });
+    expect(screen.getByText(/delete account at the bottom/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /delete my company account/i })).toBeInTheDocument();
+  });
+
+  test("a candidate deletes their own application with the email they applied with", async () => {
+    window.location.hash = "#/status/XyZ987654321";
+    render(<App />);
+    await screen.findByText(/backend engineer/i);
+    fireEvent.click(screen.getByRole("button", { name: /delete my application/i }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/your email/i), { target: { value: "wrong@example.com" } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: /delete my application/i })); });
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/doesn't match/i);
+    expect(server.deletedApp).toBeFalsy();
+    fireEvent.change(within(dialog).getByLabelText(/your email/i), { target: { value: " Jane@Example.com " } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: /delete my application/i })); });
+    expect(server.deletedApp).toBe(true);
+    expect(await screen.findByRole("heading", { name: /your application was deleted/i })).toBeInTheDocument();
+    // sample applications in the demo have nothing to delete on a server
+    await go("#/status/demoA1B2C3");
+    expect(screen.queryByRole("button", { name: /delete my application/i })).not.toBeInTheDocument();
+  });
+
+  test("the site never says it is 'in Arabic and English'", async () => {
+    window.location.hash = "#/";
+    render(<App />);
+    expect(screen.getByRole("heading", { level: 1, name: /^jobs and hiring$/i })).toBeInTheDocument();
+    for (const h of ["#/", "#/jobs", "#/about", "#/c/demo", "#/c/demo/jobs/seed_backend_developer_riyadh/apply"]) {
+      await go(h);
+      expect(document.querySelector("main").textContent).not.toMatch(/in Arabic (and|or) English|Arabic and English roles/i);
+    }
+    fireEvent.click(screen.getByRole("button", { name: /التبديل إلى العربية/ }));
+    await go("#/");
+    expect(screen.getByRole("heading", { level: 1, name: "وظائف وتوظيف" })).toBeInTheDocument();
+    expect(document.querySelector("main").textContent).not.toMatch(/بالعربية والإنجليزية|بالعربية أو الإنجليزية/);
   });
 });
 

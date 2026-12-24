@@ -442,6 +442,13 @@ def application_status_by_code(code):
         return _one(c, stmt)
 
 
+def delete_application_by_code(code, email):
+    """A candidate deletes their own application: the reference and the email they applied with must match."""
+    cond = (applications.c.public_code == code) & (func.lower(applications.c.email) == (email or "").strip().lower())
+    with engine().begin() as c:
+        return c.execute(delete(applications).where(cond)).rowcount > 0
+
+
 # ---------- sourced candidates ----------
 
 def list_sourced(company_id):

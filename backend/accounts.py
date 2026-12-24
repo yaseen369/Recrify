@@ -427,6 +427,26 @@ def public_status(code: str, request: Request):
     }
 
 
+class DeleteApplicationBody(BaseModel):
+    email: str = Field(max_length=254)
+
+
+delete_app_limiter = RateLimiter(10, 3600)
+
+
+@router.post("/public/applications/{code}/delete")
+def delete_my_application(code: str, body: DeleteApplicationBody, request: Request):
+    """A candidate deletes their application and everything in it (resume text, answers, scores).
+    They need the reference and the email they applied with, so a reference alone isn't enough."""
+    _too_many(delete_app_limiter, client_ip(request), "delete requests")
+    email = (body.email or "").strip().lower()
+    if not re.fullmatch(r"[A-Za-z0-9]{6,40}", code or "") or not EMAIL_RE.match(email):
+        raise HTTPException(status_code=404, detail="We couldn't find an application with this reference and email.")
+    if not store.delete_application_by_code(code, email):
+        raise HTTPException(status_code=404, detail="We couldn't find an application with this reference and email.")
+    return {"deleted": True}
+
+
 # ---------- contact, complaints and feedback ----------
 
 class MessageBody(BaseModel):

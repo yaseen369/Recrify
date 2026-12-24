@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { FiCheckCircle, FiClock, FiSearch, FiXCircle, FiLoader } from "react-icons/fi";
+import { FiCheckCircle, FiClock, FiSearch, FiXCircle, FiLoader, FiTrash2 } from "react-icons/fi";
 import { PublicLayout } from "../components/SiteLayout";
-import { Field, Spinner } from "../components/ui";
+import { ConfirmDialog, Field, Spinner } from "../components/ui";
 import { publicApi } from "../lib/api";
 import { formatDate } from "../lib/jobs";
 import { navigate } from "../lib/router";
@@ -11,7 +11,47 @@ const CANDIDATE_STATUS = {
   new: "received", shortlisted: "in_progress", hired: "in_progress", rejected: "closed",
 };
 
-function StatusView({ data, code }) {
+// A candidate deletes their own application. They need the email they applied with, so the
+// reference alone (which can be shared) isn't enough.
+function DeleteMine({ code, onDeleted }) {
+  const [open, setOpen] = useState(false);
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const confirm = async () => {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setError(t("Please enter a valid email address.")); return; }
+    setBusy(true); setError("");
+    try {
+      await publicApi.deleteApplication(code, { email: email.trim() });
+      setOpen(false);
+      onDeleted();
+    } catch (e) {
+      setError(e.status === 404 ? t("That email doesn't match this application. Use the email you applied with.") : e.message);
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="delete-mine">
+      <button type="button" className="btn btn-ghost btn-sm danger-text" onClick={() => { setEmail(""); setError(""); setOpen(true); }}><FiTrash2 aria-hidden="true" /> {t("Delete my application")}</button>
+      <ConfirmDialog
+        open={open}
+        busy={busy}
+        title={t("Delete your application?")}
+        message={(
+          <span className="stack">
+            <span>{t("Your application, resume text, interview answers and scores will be deleted for good, and the company won't see them any more. Enter the email you applied with to confirm.")}</span>
+            <input className="input ltr" type="email" aria-label={t("Your email")} placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+            {error && <span className="field-error" role="alert">{error}</span>}
+          </span>
+        )}
+        confirmLabel={t("Delete my application")}
+        onConfirm={confirm}
+        onCancel={() => setOpen(false)}
+      />
+    </div>
+  );
+}
+
+function StatusView({ data, code, onDeleted }) {
   const steps = [
     { key: "received", label: t("Received"), icon: <FiCheckCircle /> },
     { key: "in_progress", label: t("In review with the team"), icon: <FiLoader /> },
@@ -47,6 +87,7 @@ function StatusView({ data, code }) {
         {data.companySlug && <a className="btn btn-ghost" href={`#/c/${encodeURIComponent(data.companySlug)}`}>{t("See other roles at {company}", { company: data.companyName })}</a>}
         {data.companySlug && <a className="btn btn-ghost" href={`#/contact?company=${encodeURIComponent(data.companySlug)}&ref=${encodeURIComponent(code || "")}`}>{t("Ask {company} about it", { company: data.companyName })}</a>}
       </div>
+      {code && !code.startsWith("demo") && <DeleteMine code={code} onDeleted={onDeleted} />}
     </div>
   );
 }
@@ -105,7 +146,15 @@ export default function StatusPage({ code, demo }) {
         </form>
         {state.loading && <Spinner label={t("Looking it up…")} />}
         {state.error && <div className="alert alert-error" role="alert"><FiXCircle aria-hidden="true" /><div><strong>{state.error}</strong></div></div>}
-        {state.data && <StatusView data={state.data} code={code} />}
+        {state.deleted && (
+          <div className="card done-card" role="status">
+            <FiCheckCircle className="done-icon" aria-hidden="true" />
+            <h2>{t("Your application was deleted")}</h2>
+            <p>{t("Your resume text, interview answers and scores are gone, and the company can no longer see them.")}</p>
+            <div className="center-actions"><a className="btn btn-primary" href="#/jobs">{t("Browse open roles")}</a></div>
+          </div>
+        )}
+        {state.data && <StatusView data={state.data} code={code} onDeleted={() => setState({ loading: false, data: null, error: "", deleted: true })} />}
       </div>
     </PublicLayout>
   );
