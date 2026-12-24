@@ -2,12 +2,48 @@ import json, os, re
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 app = FastAPI()
-CALLS = []; TTS = []; QN = {"n": 0}
+CALLS = []; TTS = []; QN = {"n": 0}; MODE = {"mode": "", "n": 0}; SEEN = []
 REPEAT = os.getenv("MOCK_REPEAT") == "1"
 @app.post("/client/v4/accounts/{acct}/ai/v1/chat/completions")
 async def chat(acct: str, req: Request):
     body = await req.json(); p = body["messages"][0]["content"]; CALLS.append(p[:4000])
+    SEEN.append({"model": body.get("model"), "rf": body.get("response_format"), "max_tokens": body.get("max_tokens")})
     arabic = "in Arabic" in p
+    mode = MODE["mode"]
+    if mode and '"match_score"' in p:
+        MODE["n"] += 1; n = MODE["n"]
+        if mode == "reject_format" and body.get("response_format"):
+            return Response(status_code=400, content=b'{"errors":[{"message":"response_format is not supported"}],"success":false}', media_type="application/json")
+        long_ar = {"match_score": 74, "summary": "المرشح يستوفي معظم المتطلبات الأساسية، مع خبرة واضحة في \"Python\" وقواعد البيانات، لكنه يفتقر إلى الخبرة السحابية.",
+                   "strengths": ["خبرة ثلاث سنوات في تطوير الواجهات الخلفية باستخدام FastAPI", "إتقان PostgreSQL", "العمل ضمن فريق"],
+                   "weaknesses": ["لا خبرة في AWS", "لا يذكر Docker"],
+                   "requirements": [{"requirement": f"متطلب رقم {i}", "met": ["yes", "partly", "no"][i % 3], "evidence": "عمل كمطور في شركة النيل للبرمجيات من 2021 إلى 2024 وبنى واجهات برمجية للطلبات" if i % 3 != 2 else ""} for i in range(8)],
+                   "keywords_matched": ["Python", "FastAPI", "PostgreSQL"], "keywords_missing": ["AWS", "Docker"],
+                   "qualification_assessment": "مؤهل بشكل جزئي ويستحق مقابلة."}
+        full = json.dumps(long_ar, ensure_ascii=False)
+        if mode == "prose":
+            return {"choices": [{"message": {"content": "Here is the evaluation you asked for:\n```json\n" + full + "\n```\nLet me know if you need more."}, "finish_reason": "stop"}]}
+        if mode == "trailing_comma":
+            return {"choices": [{"message": {"content": full[:-1] + ",}"}, "finish_reason": "stop"}]}
+        if mode == "object":
+            return {"choices": [{"message": {"content": long_ar}, "finish_reason": "stop"}]}
+        if mode == "truncated":
+            cut = full[: int(len(full) * 0.62)]
+            return {"choices": [{"message": {"content": cut}, "finish_reason": "length"}]}
+        if mode == "bad_then_good":
+            if n == 1:
+                return {"choices": [{"message": {"content": "I think the candidate is a good fit overall, score 74."}, "finish_reason": "stop"}]}
+            return {"choices": [{"message": {"content": full}, "finish_reason": "stop"}]}
+        if mode == "main_bad":
+            if "mistral" in body.get("model", ""):
+                if body.get("response_format"):
+                    return Response(status_code=400, content=b'{"errors":[{"message":"JSON Mode is not supported for this model"}]}', media_type="application/json")
+                return {"choices": [{"message": {"content": full}, "finish_reason": "stop"}]}
+            return {"choices": [{"message": {"content": "Sorry, I cannot do that."}, "finish_reason": "stop"}]}
+        if mode == "always_bad":
+            return {"choices": [{"message": {"content": "no json here"}, "finish_reason": "stop"}]}
+        if mode == "reject_format":
+            return {"choices": [{"message": {"content": full}, "finish_reason": "stop"}]}
     if '"match_score"' in p:
         out = {"match_score": "78%", "summary": "يناسب الدور" if arabic else "Fits most requirements.",
                "strengths": ["Python", "FastAPI"], "weaknesses": ["No AWS"], "gaps": [],
@@ -39,6 +75,11 @@ async def run(acct: str, model: str, req: Request):
     if os.getenv("MOCK_TTS_FAIL") == "1":
         return Response(status_code=429, content=b'{"errors":[{"message":"daily limit"}]}', media_type="application/json")
     return Response(content=b"ID3" + b"\x00" * 400, media_type="audio/mpeg")
+@app.post("/mode")
+async def set_mode(req: Request):
+    MODE["mode"] = (await req.json()).get("mode", ""); MODE["n"] = 0; SEEN.clear(); return {}
+@app.get("/seen")
+def seen(): return {"seen": SEEN}
 @app.get("/calls")
 def calls(): return {"calls": CALLS, "tts": TTS}
 @app.post("/reset")
