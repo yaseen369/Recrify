@@ -945,3 +945,17 @@ html[data-look="b"] .score-bar.tier-strong span { background: #15803d; }
 .landing-hero .path-card { border-radius: 20px; }
 .landing-hero .path-card:first-child { border-top: 4px solid var(--accent); }
 .landing-hero .path-card:last-child { border-top: 4px solid var(--glow-2); }
+
+/* Roles list on phones: each role is a card with its actions in a labelled row under it,
+   so View, Edit, Close and Delete are always on screen (no sideways scrolling). */
+.act-label { display: none; }
+@media (max-width: 640px) {
+  .roles-table thead { display: none; }
+  .roles-table tbody tr { display: grid; grid-template-columns: 1fr auto; align-items: center; border-bottom: 1px solid var(--border); }
+  .roles-table tbody tr:last-child { border-bottom: 0; }
+  .roles-table td { border-bottom: 0; }
+  .roles-table td.row-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; white-space: normal; text-align: start; padding-top: 0; }
+  .roles-table .row-actions .icon-btn { width: auto; height: 36px; padding: 0 12px; gap: 6px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); background: var(--surface); }
+  .roles-table .row-actions .icon-btn.danger { color: var(--low); border-color: var(--low-50); }
+  .roles-table .act-label { display: inline; font-size: 0.88rem; font-weight: 600; }
+}

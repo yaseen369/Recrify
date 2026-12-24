@@ -71,7 +71,7 @@ export default function JobsSection({ ws, company, counts, go, openNew = false }
         </EmptyState>
       ) : (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table roles-table">
             <thead>
               <tr>
                 <th>{t("Role")}</th>
@@ -96,12 +96,12 @@ export default function JobsSection({ ws, company, counts, go, openNew = false }
                   <td className="row-actions">
                     {/* A closed role is off the careers page, so there's no link to share or open. */}
                     {job.status !== "closed" && <CopyButton text={careersUrl(company.slug, job.id)} label={t("Link")} className="btn btn-ghost btn-sm hide-mobile" />}
-                    {job.status !== "closed" && <a className="icon-btn" href={`#${careersPath(company.slug, job.id)}`} target="_blank" rel="noreferrer" aria-label={t("View {title} on careers page", { title: job.title })} title={t("View on careers page")}><FiEye /></a>}
-                    <button className="icon-btn" onClick={() => { setEditing(job); setFormOpen(true); }} aria-label={t("Edit {title}", { title: job.title })} title={t("Edit role")}><FiEdit2 /></button>
+                    {job.status !== "closed" && <a className="icon-btn" href={`#${careersPath(company.slug, job.id)}`} target="_blank" rel="noreferrer" aria-label={t("View {title} on careers page", { title: job.title })} title={t("View on careers page")}><FiEye /><span className="act-label">{t("View")}</span></a>}
+                    <button className="icon-btn" onClick={() => { setEditing(job); setFormOpen(true); }} aria-label={t("Edit {title}", { title: job.title })} title={t("Edit role")}><FiEdit2 /><span className="act-label">{t("Edit")}</span></button>
                     <button className="icon-btn" onClick={() => toggleOpen(job)} aria-label={job.status === "closed" ? t("Reopen {title}", { title: job.title }) : t("Close {title}", { title: job.title })} title={job.status === "closed" ? t("Reopen role") : t("Close role")}>
-                      {job.status === "closed" ? <FiPlay /> : <FiPause />}
+                      {job.status === "closed" ? <FiPlay /> : <FiPause />}<span className="act-label">{job.status === "closed" ? t("Reopen role") : t("Close role")}</span>
                     </button>
-                    <button className="icon-btn danger" onClick={() => setToDelete(job)} aria-label={t("Delete {title}", { title: job.title })} title={t("Delete role")}><FiTrash2 /></button>
+                    <button className="icon-btn danger" onClick={() => setToDelete(job)} aria-label={t("Delete {title}", { title: job.title })} title={t("Delete role")}><FiTrash2 /><span className="act-label">{t("Delete")}</span></button>
                   </td>
                 </tr>
               ))}

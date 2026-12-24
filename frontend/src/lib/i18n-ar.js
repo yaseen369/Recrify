@@ -687,7 +687,9 @@ const AR = {
   "Your application, resume text, interview answers and scores will be deleted for good, and the company won't see them any more. Enter the email you applied with to confirm.": "سيُحذف طلبك ونص سيرتك الذاتية وإجاباتك في المقابلة ودرجاتك نهائياً، ولن تراها الشركة بعد ذلك. اكتب البريد الإلكتروني الذي قدّمت به للتأكيد.",
   "Your application was deleted": "تم حذف طلبك",
   "Your resume text, interview answers and scores are gone, and the company can no longer see them.": "حُذف نص سيرتك الذاتية وإجاباتك ودرجاتك، ولم يعد بإمكان الشركة رؤيتها.",
-  "You can also delete your application there whenever you like.": "ويمكنك أيضاً حذف طلبك من هناك متى شئت."
+  "You can also delete your application there whenever you like.": "ويمكنك أيضاً حذف طلبك من هناك متى شئت.",
+  "View": "عرض",
+  "Edit": "تعديل"
 };
 
 export default AR;
