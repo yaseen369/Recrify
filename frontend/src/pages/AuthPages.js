@@ -19,6 +19,12 @@ function AuthShell({ title, subtitle, children, footer }) {
         {children}
         {footer}
       </div>
+      <nav className="auth-links small" aria-label={t("More from Recrify")}>
+        <a href="#/help">{t("Help")}</a>
+        <a href="#/contact">{t("Contact us")}</a>
+        <a href="#/privacy">{t("Privacy policy")}</a>
+        <a href="#/terms">{t("Terms of use")}</a>
+      </nav>
     </div>
   );
 }
@@ -82,6 +88,10 @@ export function SignupPage({ onSignedIn, onTryDemo }) {
         <button className="btn btn-primary btn-block btn-lg" type="submit" disabled={busy}>
           {busy ? <Spinner /> : <>{t("Create account")} <FiArrowRight className="flip-rtl" /></>}
         </button>
+        <p className="small muted center">
+          {t("By creating an account you agree to the")} <a className="link" href="#/terms" target="_blank" rel="noreferrer">{t("Terms of use")}</a>{" "}
+          {t("and the")} <a className="link" href="#/privacy" target="_blank" rel="noreferrer">{t("Privacy policy")}</a>.
+        </p>
       </form>
     </AuthShell>
   );

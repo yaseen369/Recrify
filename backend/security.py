@@ -107,6 +107,15 @@ class RateLimiter:
                         del self._hits[k]
             return True
 
+    def blocked(self, key: str) -> bool:
+        """True when `key` has used up its allowance, without counting a new event."""
+        t = time.monotonic()
+        with self._lock:
+            q = self._hits.get(key)
+            while q and q[0] <= t - self.window:
+                q.popleft()
+            return bool(q) and len(q) >= self.limit
+
     def retry_after(self, key: str) -> int:
         with self._lock:
             q = self._hits.get(key)

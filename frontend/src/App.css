@@ -730,3 +730,45 @@ button.chip:hover { background: var(--primary-100); }
 .page-back { padding-top: 16px; margin-bottom: -8px; }
 .hr-back { margin-bottom: 10px; }
 .auth-top { inset-inline-start: 16px; display: flex; justify-content: space-between; align-items: center; }
+
+/* Footer links */
+.site-footer-inner { flex-direction: column; align-items: stretch; gap: 10px; }
+.footer-links { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.footer-links a { color: var(--text); text-decoration: none; }
+.footer-links a:hover { text-decoration: underline; }
+.footer-meta { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+
+/* Help, FAQ, Privacy, Terms, About */
+.info-page h2.info-group { margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border); }
+.info-section { margin-top: 20px; }
+.info-section h3 { margin-bottom: 6px; }
+.info-section ul { padding-inline-start: 22px; }
+.info-section li + li { margin-top: 6px; }
+.faq-list { display: grid; gap: 10px; margin-top: 16px; }
+.faq-item { padding: 14px 18px; }
+.faq-item summary { cursor: pointer; font-weight: 650; }
+.faq-item p { margin: 10px 0 0; }
+.info-next { margin-top: 32px; display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; }
+.info-next .link-row { display: flex; gap: 18px; flex-wrap: wrap; }
+
+/* Contact form choices */
+.pill-field { border: 0; padding: 0; margin: 0 0 16px; }
+.pill-legend { font-weight: 650; margin-bottom: 8px; padding: 0; }
+.pill-group { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 1px solid var(--border-strong); border-radius: 999px; cursor: pointer; font-weight: 550; background: var(--surface); }
+.pill input { accent-color: var(--primary); margin: 0; }
+.pill.is-on { border-color: var(--primary); background: var(--primary-50); color: var(--primary); }
+.pill:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+.contact-email { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.narrow-card { max-width: 460px; }
+
+/* Message inbox */
+.inbox-item { padding: 16px 18px; display: grid; gap: 8px; }
+.inbox-item.kind-complaint { border-inline-start: 3px solid var(--danger, #dc2626); }
+.inbox-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.inbox-head .small { margin-inline-start: auto; }
+.inbox-item p { margin: 0; }
+.inbox-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.auth-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 18px; }
+.auth-links a { color: var(--text-muted, #64748b); text-decoration: none; }
+.auth-links a:hover { text-decoration: underline; }

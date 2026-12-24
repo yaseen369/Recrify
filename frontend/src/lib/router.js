@@ -6,6 +6,9 @@
 //   #/c/:slug/jobs/:id/apply   the application
 //   #/status/:code             a candidate checks where their application stands
 //   #/signup, #/login          company accounts
+//   #/help #/faq #/about #/privacy #/terms   information pages
+//   #/contact?company=&kind=&ref=           questions, complaints (#/complaints) and feedback
+//   #/admin                    Recrify's own inbox (needs the server's admin key)
 //   #/hr/:section/:jobId       the hiring workspace
 //   #/jobs/:id/...             older links to the sample company, still supported
 export function parseRoute(hash) {
@@ -25,6 +28,13 @@ export function parseRoute(hash) {
   if (a === "careers") return { name: "careers", slug: "demo" };
   if (a === "status") return { name: "status", code: b || "" };
   if (a === "signup") return { name: "signup" };
+  if (["help", "faq", "privacy", "terms", "about"].includes(a)) return { name: "info", page: a };
+  if (a === "contact" || a === "complaints" || a === "feedback") {
+    const q = new URLSearchParams(String(hash || "").split("?")[1] || "");
+    const kind = a === "complaints" ? "complaint" : a === "feedback" ? "feedback" : q.get("kind") || "contact";
+    return { name: "contact", kind, company: (q.get("company") || "").toLowerCase(), ref: q.get("ref") || "" };
+  }
+  if (a === "admin") return { name: "admin" };
   if (a === "login") return { name: "login" };
   if (a === "hr" && b === "login") return { name: "login" };
   if (a === "hr" && b === "welcome") return { name: "welcome" };

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { FiAlertCircle, FiBarChart2, FiBriefcase, FiExternalLink, FiGrid, FiLogOut, FiMenu, FiRefreshCw, FiSearch, FiSettings, FiX } from "react-icons/fi";
+import { FiAlertCircle, FiBarChart2, FiBriefcase, FiExternalLink, FiGrid, FiHelpCircle, FiInbox, FiLogOut, FiMenu, FiRefreshCw, FiSearch, FiSettings, FiX } from "react-icons/fi";
 import { Logo, Spinner } from "../../components/ui";
 import { LanguageSwitch } from "../../components/SiteLayout";
 import { navigate, careersPath } from "../../lib/router";
@@ -9,9 +9,10 @@ import JobsSection from "./JobsSection";
 import CandidatesSection from "./CandidatesSection";
 import SourcingSection from "./SourcingSection";
 import SettingsSection from "./SettingsSection";
+import MessagesSection from "./MessagesSection";
 import { BackButton } from "../../components/BackButton";
 
-const NAV_KEYS = ["overview", "jobs", "candidates", "sourcing", "settings"];
+const NAV_KEYS = ["overview", "jobs", "candidates", "sourcing", "messages", "settings"];
 
 export default function HrApp({ route, ws, session, onSessionChange, onSignOut }) {
   const { jobs, applications } = ws;
@@ -38,6 +39,7 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
     { key: "jobs", label: t("Roles"), icon: <FiBriefcase />, count: jobs.length },
     { key: "candidates", label: t("Candidates"), icon: <FiBarChart2 />, count: toReview, countTitle: t("To review") },
     { key: "sourcing", label: t("Sourcing"), icon: <FiSearch /> },
+    { key: "messages", label: t("Messages"), icon: <FiInbox /> },
     { key: "settings", label: t("Settings"), icon: <FiSettings /> },
   ];
 
@@ -56,6 +58,7 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
   else if (section === "jobs") content = <JobsSection key={route.jobId === "new" ? "new" : "list"} ws={ws} company={company} counts={counts} go={go} openNew={route.jobId === "new"} />;
   else if (section === "candidates") content = <CandidatesSection ws={{ ...ws, company }} job={selectedJob} onSelectJob={selectJob} />;
   else if (section === "sourcing") content = <SourcingSection ws={ws} company={company} job={selectedJob} onSelectJob={selectJob} />;
+  else if (section === "messages") content = <MessagesSection session={session} company={company} />;
   else content = <SettingsSection ws={ws} company={company} session={session} onSessionChange={onSessionChange} onSignOut={onSignOut} />;
 
   return (
@@ -80,6 +83,7 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
         </nav>
         <div className="hr-sidebar-foot">
           <a className="hr-nav-item" href={`#${careersPath(company.slug || "demo")}`} target="_blank" rel="noreferrer"><FiExternalLink /><span>{t("View careers page")}</span></a>
+          <a className="hr-nav-item" href="#/help" target="_blank" rel="noreferrer"><FiHelpCircle /><span>{t("Help")}</span></a>
           <button className="hr-nav-item" onClick={() => onSignOut()}><FiLogOut /><span>{isDemo ? t("Leave demo") : t("Sign out")}</span></button>
         </div>
       </aside>
@@ -101,9 +105,7 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
           </div>
         </header>
         <div className="hr-content">
-          {section !== "overview" && (
-            <div className="hr-back"><BackButton fallback={section === "jobs" && route.jobId ? "/hr/jobs" : "/hr"} /></div>
-          )}
+          <div className="hr-back"><BackButton fallback={section === "overview" ? "/" : section === "jobs" && route.jobId ? "/hr/jobs" : "/hr"} /></div>
           {content}
         </div>
       </div>

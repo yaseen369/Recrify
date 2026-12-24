@@ -44,8 +44,9 @@ export function friendlyUploadError(status, detail) {
 const OFFLINE = () => t("We couldn't reach the Recrify service. Check your internet connection and try again.");
 
 // JSON requests to the Recrify API. Throws ApiError with a message people can read.
-export async function apiRequest(path, { method = "GET", body, token } = {}) {
+export async function apiRequest(path, { method = "GET", body, token, adminKey } = {}) {
   const headers = {};
+  if (adminKey) headers["X-Admin-Token"] = adminKey;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
@@ -85,6 +86,15 @@ export const accountApi = {
   addSourced: (token, body) => apiRequest("/api/sourced", { method: "POST", token, body }),
   updateSourced: (token, id, body) => apiRequest(`/api/sourced/${encodeURIComponent(id)}`, { method: "PATCH", token, body }),
   deleteSourced: (token, id) => apiRequest(`/api/sourced/${encodeURIComponent(id)}`, { method: "DELETE", token }),
+  messages: (token) => apiRequest("/api/messages", { token }),
+  updateMessage: (token, id, body) => apiRequest(`/api/messages/${encodeURIComponent(id)}`, { method: "PATCH", token, body }),
+  deleteMessage: (token, id) => apiRequest(`/api/messages/${encodeURIComponent(id)}`, { method: "DELETE", token }),
+};
+
+export const adminApi = {
+  messages: (key) => apiRequest("/api/admin/messages", { adminKey: key }),
+  updateMessage: (key, id, body) => apiRequest(`/api/admin/messages/${encodeURIComponent(id)}`, { method: "PATCH", adminKey: key, body }),
+  deleteMessage: (key, id) => apiRequest(`/api/admin/messages/${encodeURIComponent(id)}`, { method: "DELETE", adminKey: key }),
 };
 
 export const publicApi = {
@@ -92,6 +102,7 @@ export const publicApi = {
   company: (slug) => apiRequest(`/api/public/companies/${encodeURIComponent(slug)}`),
   apply: (slug, jobId, body) => apiRequest(`/api/public/companies/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(jobId)}/applications`, { method: "POST", body }),
   status: (code) => apiRequest(`/api/public/applications/${encodeURIComponent(code)}`),
+  message: (body) => apiRequest("/api/public/messages", { method: "POST", body }),
 };
 
 export async function pingBackend() {

@@ -403,6 +403,7 @@ async def health():
         "auth_secret_set": AUTH_SECRET_SET,
         "natural_voice": TTS_ENABLED,
         "natural_voice_model": TTS_MODEL if TTS_ENABLED else None,
+        "admin_inbox": len((os.getenv("ADMIN_TOKEN") or "").strip()) >= 16,
     }
 
 

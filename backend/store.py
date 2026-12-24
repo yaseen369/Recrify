@@ -81,6 +81,28 @@ sourced = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+# Contact, complaint and feedback messages. A message about one company's careers page or
+# role goes to that company's inbox (company_id set); the rest go to Recrify's own inbox.
+messages = Table(
+    "recrify_messages",
+    metadata,
+    Column("id", String(40), primary_key=True),
+    Column("company_id", String(40), ForeignKey("recrify_companies.id", ondelete="CASCADE"), nullable=True, index=True),
+    Column("kind", String(20), nullable=False, default="contact"),
+    Column("name", String(200), nullable=False, default=""),
+    Column("email", String(254), nullable=False),
+    Column("subject", String(200), nullable=False, default=""),
+    Column("body", Text, nullable=False),
+    Column("reference", String(120), nullable=False, default=""),
+    Column("language", String(10), nullable=False, default="en"),
+    Column("status", String(20), nullable=False, default="new"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+MESSAGE_KINDS = ("contact", "complaint", "feedback")
+MESSAGE_STATUSES = ("new", "in_progress", "resolved")
+
 APPLICATION_STATUSES = ("new", "shortlisted", "rejected", "hired")
 JOB_STATUSES = ("open", "closed")
 
@@ -275,6 +297,7 @@ def update_company(company_id, **fields):
 
 def delete_company(company_id):
     with engine().begin() as c:
+        c.execute(delete(messages).where(messages.c.company_id == company_id))
         c.execute(delete(sourced).where(sourced.c.company_id == company_id))
         c.execute(delete(applications).where(applications.c.company_id == company_id))
         c.execute(delete(jobs).where(jobs.c.company_id == company_id))
@@ -452,6 +475,61 @@ def delete_sourced(company_id, sid):
     with engine().begin() as c:
         res = c.execute(delete(sourced).where(sourced.c.id == sid, sourced.c.company_id == company_id))
         return res.rowcount > 0
+
+
+# ---------- messages ----------
+
+def message_out(row):
+    return {
+        "id": row["id"], "kind": row["kind"], "name": row["name"], "email": row["email"],
+        "subject": row["subject"], "body": row["body"], "reference": row["reference"],
+        "language": row["language"], "status": row["status"],
+        "toCompany": bool(row["company_id"]),
+        "createdAt": _iso(row["created_at"]), "updatedAt": _iso(row["updated_at"]),
+    }
+
+
+def create_message(*, company_id, kind, name, email, subject, body, reference="", language="en"):
+    t = now()
+    row = {"id": _new_id("msg"), "company_id": company_id, "kind": kind, "name": name, "email": email,
+           "subject": subject, "body": body, "reference": reference, "language": language,
+           "status": "new", "created_at": t, "updated_at": t}
+    with engine().begin() as conn:
+        conn.execute(insert(messages).values(**row))
+    return row
+
+
+def list_messages(company_id=None, limit=500):
+    """Messages for one company, or with company_id None, the messages for Recrify itself."""
+    cond = messages.c.company_id == company_id if company_id else messages.c.company_id.is_(None)
+    with engine().connect() as conn:
+        rows = conn.execute(select(messages).where(cond).order_by(messages.c.created_at.desc()).limit(limit)).mappings().all()
+    return [dict(r) for r in rows]
+
+
+def list_all_messages(limit=500):
+    with engine().connect() as conn:
+        rows = conn.execute(select(messages).order_by(messages.c.created_at.desc()).limit(limit)).mappings().all()
+    return [dict(r) for r in rows]
+
+
+def update_message(message_id, company_id, status, any_company=False):
+    cond = messages.c.id == message_id
+    if not any_company:
+        cond = cond & ((messages.c.company_id == company_id) if company_id else messages.c.company_id.is_(None))
+    with engine().begin() as conn:
+        res = conn.execute(update(messages).where(cond).values(status=status, updated_at=now()))
+        if not res.rowcount:
+            return None
+        return dict(conn.execute(select(messages).where(messages.c.id == message_id)).mappings().first())
+
+
+def delete_message(message_id, company_id, any_company=False):
+    cond = messages.c.id == message_id
+    if not any_company:
+        cond = cond & ((messages.c.company_id == company_id) if company_id else messages.c.company_id.is_(None))
+    with engine().begin() as conn:
+        return conn.execute(delete(messages).where(cond)).rowcount > 0
 
 
 def check_connection():

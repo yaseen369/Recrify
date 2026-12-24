@@ -13,6 +13,9 @@ import CareersPage from "./pages/CareersPage";
 import JobPage from "./pages/JobPage";
 import ApplyPage from "./pages/ApplyPage";
 import StatusPage from "./pages/StatusPage";
+import InfoPage from "./pages/InfoPage";
+import ContactPage from "./pages/ContactPage";
+import AdminPage from "./pages/AdminPage";
 import WelcomePage from "./pages/WelcomePage";
 import { LoginPage, SignupPage } from "./pages/AuthPages";
 import HrApp from "./pages/hr/HrApp";
@@ -132,14 +135,20 @@ function Routes() {
   const publicSlug = ["careers", "job", "apply"].includes(route.name) ? route.slug : "";
   const pub = usePublicCompany(publicSlug);
 
+  // Signed in to a company: login and signup go straight to the workspace.
+  // In the demo, they open as usual, so "Create your company account" works; signing up or in
+  // replaces the demo session, and Back returns to the demo.
   useEffect(() => {
-    if ((route.name === "login" || route.name === "signup") && session) navigate("/hr");
+    if ((route.name === "login" || route.name === "signup") && session?.kind === "company") navigate("/hr");
   }, [route.name, session]);
 
   if (route.name === "home") return <LandingPage onTryDemo={tryDemo} demoJobs={demo.jobs} />;
   if (route.name === "board") return <JobBoardPage demoJobs={demo.jobs} />;
   if (route.name === "signup") return <SignupPage onSignedIn={signedIn} onTryDemo={tryDemo} />;
   if (route.name === "login") return <LoginPage onSignedIn={signedIn} onTryDemo={tryDemo} notice={notice} />;
+  if (route.name === "info") return <InfoPage name={route.page} />;
+  if (route.name === "contact") return <ContactPage kind={route.kind} companySlug={route.company} reference={route.ref} demoCompanyName={demoCompany.name} />;
+  if (route.name === "admin") return <AdminPage />;
   if (route.name === "status") return <StatusPage code={route.code} demo={{ applications: demo.applications, jobs: demo.jobs }} />;
 
   if (publicSlug) {

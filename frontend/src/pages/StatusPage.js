@@ -11,7 +11,7 @@ const CANDIDATE_STATUS = {
   new: "received", shortlisted: "in_progress", hired: "in_progress", rejected: "closed",
 };
 
-function StatusView({ data }) {
+function StatusView({ data, code }) {
   const steps = [
     { key: "received", label: t("Received"), icon: <FiCheckCircle /> },
     { key: "in_progress", label: t("In review with the team"), icon: <FiLoader /> },
@@ -43,13 +43,18 @@ function StatusView({ data }) {
       {data.status !== "closed" && (
         <p className="muted small">{t("If you're shortlisted, the team will contact you by email or phone.")}</p>
       )}
-      {data.companySlug && <a className="btn btn-ghost" href={`#/c/${encodeURIComponent(data.companySlug)}`}>{t("See other roles at {company}", { company: data.companyName })}</a>}
+      <div className="row-actions">
+        {data.companySlug && <a className="btn btn-ghost" href={`#/c/${encodeURIComponent(data.companySlug)}`}>{t("See other roles at {company}", { company: data.companyName })}</a>}
+        {data.companySlug && <a className="btn btn-ghost" href={`#/contact?company=${encodeURIComponent(data.companySlug)}&ref=${encodeURIComponent(code || "")}`}>{t("Ask {company} about it", { company: data.companyName })}</a>}
+      </div>
     </div>
   );
 }
 
 export default function StatusPage({ code, demo }) {
   const [input, setInput] = useState(code || "");
+  const [inputError, setInputError] = useState("");
+  const [again, setAgain] = useState(0);
   const [state, setState] = useState({ loading: false, data: null, error: "" });
 
   useEffect(() => {
@@ -69,7 +74,7 @@ export default function StatusPage({ code, demo }) {
       .then((data) => { if (alive) setState({ loading: false, data, error: "" }); })
       .catch((e) => { if (alive) setState({ loading: false, data: null, error: e.message }); });
     return () => { alive = false; };
-  }, [code, demo]);
+  }, [code, demo, again]);
 
   return (
     <PublicLayout back="/">
@@ -81,18 +86,26 @@ export default function StatusPage({ code, demo }) {
         </div>
         <form
           className="card form-card status-form"
-          onSubmit={(e) => { e.preventDefault(); const c = input.trim(); if (c) navigate(`/status/${encodeURIComponent(c)}`); }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const c = input.trim();
+            if (!c) { setInputError(t("Enter the reference you received after applying.")); return; }
+            setInputError("");
+            // Checking the same reference again looks it up again.
+            if (c === code) setAgain((n) => n + 1);
+            else navigate(`/status/${encodeURIComponent(c)}`);
+          }}
         >
-          <Field label={t("Application reference")} htmlFor="ref">
+          <Field label={t("Application reference")} htmlFor="ref" error={inputError}>
             <div className="inline-input">
-              <input id="ref" className="input ltr" value={input} onChange={(e) => setInput(e.target.value)} placeholder="e.g. a1B2c3D4e5F6" autoComplete="off" />
+              <input id="ref" className="input ltr" value={input} onChange={(e) => { setInput(e.target.value); setInputError(""); }} placeholder="e.g. a1B2c3D4e5F6" autoComplete="off" />
               <button className="btn btn-primary" type="submit"><FiSearch /> {t("Check")}</button>
             </div>
           </Field>
         </form>
         {state.loading && <Spinner label={t("Looking it up…")} />}
         {state.error && <div className="alert alert-error" role="alert"><FiXCircle aria-hidden="true" /><div><strong>{state.error}</strong></div></div>}
-        {state.data && <StatusView data={state.data} />}
+        {state.data && <StatusView data={state.data} code={code} />}
       </div>
     </PublicLayout>
   );

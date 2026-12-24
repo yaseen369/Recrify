@@ -1,5 +1,7 @@
 """Company accounts, the hiring workspace API and public careers pages."""
 import hashlib
+import hmac
+import os
 import re
 import unicodedata
 
@@ -20,6 +22,8 @@ signup_limiter = RateLimiter(5, 3600)
 login_limiter = RateLimiter(10, 900)
 apply_limiter = RateLimiter(10, 3600)
 status_limiter = RateLimiter(60, 600)
+message_limiter = RateLimiter(5, 3600)
+admin_limiter = RateLimiter(10, 900)
 
 
 def text_hash(text: str) -> str:
@@ -421,3 +425,107 @@ def public_status(code: str, request: Request):
         "jobTitle": row["title"], "companyName": row["company_name"], "companySlug": row["slug"],
         "submittedAt": store._iso(row["created_at"]), "updatedAt": store._iso(row["updated_at"]),
     }
+
+
+# ---------- contact, complaints and feedback ----------
+
+class MessageBody(BaseModel):
+    kind: str = "contact"
+    name: str = Field(default="", max_length=200)
+    email: str = Field(max_length=254)
+    subject: str = Field(default="", max_length=200)
+    message: str = Field(max_length=5000)
+    reference: str = Field(default="", max_length=120)
+    companySlug: str = Field(default="", max_length=80)
+    language: str = Field(default="en", max_length=10)
+    website: str = Field(default="", max_length=200)  # left empty by people; filled by spam bots
+
+
+class MessageStatusBody(BaseModel):
+    status: str
+
+
+@router.post("/public/messages")
+def send_message(body: MessageBody, request: Request):
+    """Anyone can send Recrify, or a company on Recrify, a message, a complaint or feedback."""
+    _too_many(message_limiter, client_ip(request), "messages from this network")
+    if body.website.strip():
+        # Looks like a spam bot. Answer as usual so it doesn't try again, and keep nothing.
+        return {"ok": True, "reference": "MSG-" + hashlib.sha256(body.email.encode()).hexdigest()[:8].upper()}
+    kind = body.kind if body.kind in store.MESSAGE_KINDS else "contact"
+    email = _check_email(body.email)
+    text = (body.message or "").strip()
+    if len(text) < 10:
+        raise HTTPException(status_code=400, detail="Please write a little more, at least 10 characters.")
+    company_id = None
+    slug = (body.companySlug or "").strip().lower()
+    if slug and slug != "demo":
+        row = store.get_company_by_slug(slug)
+        if not row:
+            raise HTTPException(status_code=404, detail="This company isn't on Recrify.")
+        company_id = row["id"]
+    msg = store.create_message(
+        company_id=company_id, kind=kind, name=(body.name or "").strip()[:200], email=email,
+        subject=(body.subject or "").strip()[:200], body=text[:5000], reference=(body.reference or "").strip()[:120],
+        language="ar" if (body.language or "").startswith("ar") else "en",
+    )
+    return {"ok": True, "reference": msg["id"].split("_", 1)[1][:8].upper()}
+
+
+@router.get("/messages")
+def company_messages(company=Depends(current_company)):
+    return {"messages": [store.message_out(r) for r in store.list_messages(company["id"])]}
+
+
+@router.patch("/messages/{message_id}")
+def company_message_status(message_id: str, body: MessageStatusBody, company=Depends(current_company)):
+    if body.status not in store.MESSAGE_STATUSES:
+        raise HTTPException(status_code=400, detail="Unknown status.")
+    row = store.update_message(message_id, company["id"], body.status)
+    if not row:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"message": store.message_out(row)}
+
+
+@router.delete("/messages/{message_id}")
+def company_message_delete(message_id: str, company=Depends(current_company)):
+    if not store.delete_message(message_id, company["id"]):
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"ok": True}
+
+
+def require_admin(request: Request, x_admin_token: str = Header(default="")):
+    """Recrify's own inbox. It opens only with the ADMIN_TOKEN set on the server."""
+    expected = (os.getenv("ADMIN_TOKEN") or "").strip()
+    if len(expected) < 16:
+        raise HTTPException(status_code=503, detail="The admin inbox isn't set up on the server yet.")
+    ip = client_ip(request)
+    # Only wrong keys count, so guessing is slow but the inbox itself is never limited.
+    if admin_limiter.blocked(ip):
+        raise HTTPException(status_code=429, detail="Too many wrong keys. Please wait 15 minutes and try again.")
+    if not hmac.compare_digest(x_admin_token.strip().encode(), expected.encode()):
+        admin_limiter.allow(ip)
+        raise HTTPException(status_code=401, detail="That admin key isn't right.")
+    return True
+
+
+@router.get("/admin/messages")
+def admin_messages(_=Depends(require_admin)):
+    return {"messages": [store.message_out(r) for r in store.list_messages(None)]}
+
+
+@router.patch("/admin/messages/{message_id}")
+def admin_message_status(message_id: str, body: MessageStatusBody, _=Depends(require_admin)):
+    if body.status not in store.MESSAGE_STATUSES:
+        raise HTTPException(status_code=400, detail="Unknown status.")
+    row = store.update_message(message_id, None, body.status)
+    if not row:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"message": store.message_out(row)}
+
+
+@router.delete("/admin/messages/{message_id}")
+def admin_message_delete(message_id: str, _=Depends(require_admin)):
+    if not store.delete_message(message_id, None):
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"ok": True}

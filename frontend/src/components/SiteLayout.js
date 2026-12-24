@@ -63,21 +63,40 @@ export function SiteHeader({ minimal = false, children, company, variant = "prod
   );
 }
 
-export function SiteFooter({ variant = "product" }) {
+export function SiteFooter({ variant = "product", company }) {
+  const slug = company?.slug;
+  const forCompany = variant === "careers" && slug;
+  const contact = forCompany ? `#/contact?company=${encodeURIComponent(slug)}` : "#/contact";
   return (
     <footer className="site-footer">
       <div className="container site-footer-inner">
-        {variant === "careers" ? (
-          <>
-            <span>{t("Powered by")} <a href="#/">Recrify</a></span>
-            <a className="muted" href="#/status">{t("Check an application")}</a>
-          </>
-        ) : (
-          <>
-            <span>© {new Date().getFullYear()} Recrify. {t("AI-assisted hiring.")}</span>
-            <span className="muted">{t("Built by Yaseen Abdelrhman")}</span>
-          </>
-        )}
+        <nav className="footer-links" aria-label={t("More from Recrify")}>
+          {forCompany ? (
+            <>
+              <a href={contact}>{t("Contact {company}", { company: company.name })}</a>
+              <a href={`${contact}&kind=complaint`}>{t("Report a problem")}</a>
+              <a href="#/status">{t("Check an application")}</a>
+            </>
+          ) : (
+            <>
+              <a href="#/help">{t("Help")}</a>
+              <a href="#/faq">{t("FAQ")}</a>
+              <a href="#/contact">{t("Contact us")}</a>
+              <a href="#/complaints">{t("Complaints")}</a>
+              <a href="#/feedback">{t("Feedback")}</a>
+              <a href="#/about">{t("About")}</a>
+            </>
+          )}
+          <a href="#/privacy">{t("Privacy policy")}</a>
+          <a href="#/terms">{t("Terms of use")}</a>
+          {forCompany && <a href="#/help">{t("Help")}</a>}
+        </nav>
+        <div className="footer-meta">
+          {variant === "careers"
+            ? <span>{t("Powered by")} <a href="#/">Recrify</a></span>
+            : <span>© {new Date().getFullYear()} Recrify. {t("AI-assisted hiring.")}</span>}
+          <span className="muted">{t("Built by")} <a className="link" href="https://yaseen369.github.io" target="_blank" rel="noopener noreferrer">Yaseen Abdelrhman</a></span>
+        </div>
       </div>
     </footer>
   );
@@ -93,7 +112,7 @@ export function PublicLayout({ children, minimalHeader, headerExtra, company, va
         {backProps && <PageBack {...backProps} />}
         {children}
       </main>
-      <SiteFooter variant={variant} />
+      <SiteFooter variant={variant} company={company} />
     </div>
   );
 }

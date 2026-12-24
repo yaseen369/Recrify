@@ -38,6 +38,7 @@ Never commit API keys. Put them only in the host's secret / environment settings
 | `TTS_MODEL` | Optional, default `@cf/deepgram/aura-2-en`; `off` turns the natural voice off |
 | `TTS_VOICE` | Optional, default `helena` |
 | `UPLOADS_PER_HOUR`, `INTERVIEWS_PER_HOUR` | Optional, per network, default `20` each |
+| `ADMIN_TOKEN` | Optional, long random text, at least 16 characters (secret). Opens Recrify's own inbox at `#/admin` for messages sent from the Contact page. Without it the inbox stays closed; messages are still saved |
 
 Railway sets `PORT` itself; the Dockerfile uses it.
 

@@ -299,7 +299,8 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
                   checked={candidate.consent}
                   onChange={(e) => setCandidate((p) => ({ ...p, consent: e.target.checked }))}
                 />
-                <span>{t("I agree that {company} may store my resume and interview answers to review my application, and that AI helps prepare a summary for the hiring team, who make the final decision.", { company: company.name })}</span>
+                <span>{t("I agree that {company} may store my resume and interview answers to review my application, and that AI helps prepare a summary for the hiring team, who make the final decision.", { company: company.name })}{" "}
+                  <a className="link" href="#/privacy" target="_blank" rel="noreferrer">{t("How your data is used")}</a></span>
               </label>
               {touched.consent && errors.consent && <div className="field-error" role="alert">{errors.consent}</div>}
             </div>
