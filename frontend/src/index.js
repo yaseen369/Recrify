@@ -4,10 +4,8 @@ import './index.css';
 import App from './App';
 import reportWebVitals from './reportWebVitals';
 
-// Recrify's look. "a" is used unless the address asks for another one (?look=b), which is only
-// for comparing the two looks before one is chosen.
-const look = new URLSearchParams(window.location.search).get('look');
-document.documentElement.dataset.look = look === 'b' ? 'b' : 'a';
+// Recrify's look: "b" (ink and saffron). The colours for each look are at the end of App.css.
+document.documentElement.dataset.look = 'b';
 
 const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(
