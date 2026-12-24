@@ -774,13 +774,18 @@ button.chip:hover { background: var(--primary-100); }
 .auth-links a:hover { text-decoration: underline; }
 
 /* =====================================================================
-   Look and feel: deep navy and teal, the same family as Hiring Tracker.
+   Look and feel: a rich dark brand with a bright accent. The colours come from
+   variables, so the whole look can change in one place (see the looks at the end).
    This block only changes colours, fonts and surfaces; layout stays above.
    ===================================================================== */
 :root {
-  --navy: #0b1f3a;
-  --navy-2: #0f2f4f;
-  --teal-bright: #2dd4bf;
+  --brand: #0b1f3a;
+  --brand-2: #0f2f4f;
+  --brand-3: #0d3b4a;
+  --accent: #2dd4bf;
+  --accent-soft: #99f6e4;
+  --accent-ink: #062a26;
+  --glow-2: #f5b942;
   --bg: #f1f5f9;
   --surface: #ffffff;
   --surface-2: #f6f9fc;
@@ -816,32 +821,32 @@ h1, h2, h3 { font-family: var(--head); letter-spacing: -0.015em; }
 .back-btn:hover { border-color: var(--primary); color: var(--primary); }
 
 /* Top bar: navy */
-.site-header { background: var(--navy); border-bottom: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.site-header { background: var(--brand); border-bottom: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
 .site-header .logo, .site-header .logo-text, .site-header .company-logo { color: #fff; }
 .site-header .logo-text small { color: rgba(255, 255, 255, 0.65); }
-.site-header .logo-mark, .hr-sidebar .logo-mark { color: var(--teal-bright); }
-.site-header .logo-mark path, .hr-sidebar .logo-mark path { fill: var(--navy); }
+.site-header .logo-mark, .hr-sidebar .logo-mark { color: var(--accent); }
+.site-header .logo-mark path, .hr-sidebar .logo-mark path { fill: var(--brand); }
 .site-header .nav-link { color: rgba(255, 255, 255, 0.86); }
 .site-header .nav-link:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
 .site-header .btn-ghost { color: #fff; border: 1px solid rgba(255, 255, 255, 0.45); border-radius: 999px; }
 .site-header .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
-.site-header .company-mark { background: var(--teal-bright); color: var(--navy); }
+.site-header .company-mark { background: var(--accent); color: var(--brand); }
 
 /* Main page: full-screen navy welcome with a teal glow */
 .hero.landing-hero {
   color: #fff; border-bottom: 0; padding: clamp(40px, 7vw, 88px) 0 clamp(40px, 6vw, 72px);
   min-height: calc(100vh - 64px); min-height: calc(100svh - 64px); display: flex; align-items: center;
   background:
-    radial-gradient(1100px 520px at 85% 15%, rgba(45, 212, 191, 0.2), transparent 60%),
-    radial-gradient(800px 480px at 5% 95%, rgba(245, 185, 66, 0.1), transparent 60%),
-    linear-gradient(160deg, var(--navy) 0%, var(--navy-2) 55%, #0d3b4a 100%);
+    radial-gradient(1100px 520px at 85% 15%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 60%),
+    radial-gradient(800px 480px at 5% 95%, color-mix(in srgb, var(--glow-2) 12%, transparent), transparent 60%),
+    linear-gradient(160deg, var(--brand) 0%, var(--brand-2) 55%, var(--brand-3) 100%);
 }
 .landing-hero h1 { color: #fff; font-size: clamp(2.1rem, 5vw, 3.4rem); line-height: 1.05; font-weight: 700; }
-.landing-hero h1 .hl { color: var(--teal-bright); }
+.landing-hero h1 .hl { color: var(--accent); }
 .landing-hero .hero-lead { color: rgba(255, 255, 255, 0.86); }
-.hero-eyebrow { display: inline-block; margin: 0 0 16px; padding: 6px 12px; border-radius: 999px; background: rgba(45, 212, 191, 0.14); color: #99f6e4; font-size: 0.9rem; font-weight: 600; }
+.hero-eyebrow { display: inline-block; margin: 0 0 16px; padding: 6px 12px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent-soft); font-size: 0.9rem; font-weight: 600; }
 .trust { list-style: none; padding: 0; margin: 18px 0 0; display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 0.95rem; color: rgba(255, 255, 255, 0.9); }
-.trust li::before { content: "✓"; margin-inline-end: 8px; font-weight: 700; color: var(--teal-bright); }
+.trust li::before { content: "✓"; margin-inline-end: 8px; font-weight: 700; color: var(--accent); }
 .landing-hero .path-card { border: 0; box-shadow: 0 30px 60px -24px rgba(0, 0, 0, 0.55); color: var(--text); }
 .landing-hero .path-card .btn-primary { background: var(--primary); }
 .landing-hero .hero-stats { display: flex; flex-wrap: wrap; gap: 12px 36px; margin: 30px 0 0; padding: 0; list-style: none; }
@@ -851,13 +856,13 @@ h1, h2, h3 { font-family: var(--head); letter-spacing: -0.015em; }
 [dir="rtl"] .landing-hero .hero-stats b { font-family: "IBM Plex Sans Arabic", sans-serif; }
 
 /* Steps of hiring: a navy band */
-.how-band { background: var(--navy); color: #fff; }
+.how-band { background: var(--brand); color: #fff; }
 .how-band .how-step { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.1); }
 .how-band .how-step .muted, .how-band .muted { color: rgba(255, 255, 255, 0.72); }
 .how-band h2, .how-band h3 { color: #fff; }
-.how-band .how-icon { background: rgba(45, 212, 191, 0.16); color: var(--teal-bright); }
-.how-band .btn-primary { background: var(--teal-bright); color: #062a26; }
-.how-band .btn-primary:hover:not(:disabled) { background: #5eead4; }
+.how-band .how-icon { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.how-band .btn-primary { background: var(--accent); color: var(--accent-ink); }
+.how-band .btn-primary:hover:not(:disabled) { background: var(--accent-soft); }
 .how-band .btn-ghost { color: #fff; border: 1px solid rgba(255, 255, 255, 0.4); }
 .how-band .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); }
 
@@ -867,19 +872,19 @@ h1, h2, h3 { font-family: var(--head); letter-spacing: -0.015em; }
 .eyebrow { color: var(--primary); }
 
 /* Hiring workspace: navy sidebar with teal highlights */
-.hr-sidebar { background: var(--navy); }
-.hr-sidebar .logo { color: var(--teal-bright); }
-.hr-nav-item.is-active { background: rgba(45, 212, 191, 0.16); color: #fff; box-shadow: inset 3px 0 0 var(--teal-bright); }
-[dir="rtl"] .hr-nav-item.is-active { box-shadow: inset -3px 0 0 var(--teal-bright); }
-.hr-nav-item.is-active svg { color: var(--teal-bright); }
+.hr-sidebar { background: var(--brand); }
+.hr-sidebar .logo { color: var(--accent); }
+.hr-nav-item.is-active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: #fff; box-shadow: inset 3px 0 0 var(--accent); }
+[dir="rtl"] .hr-nav-item.is-active { box-shadow: inset -3px 0 0 var(--accent); }
+.hr-nav-item.is-active svg { color: var(--accent); }
 .demo-banner { background: #fff7e6; border-bottom-color: #f5d28a; }
 
 /* Footer: navy, like the top bar */
-.site-footer { background: var(--navy); border-top: 0; color: rgba(255, 255, 255, 0.75); }
+.site-footer { background: var(--brand); border-top: 0; color: rgba(255, 255, 255, 0.75); }
 .site-footer a, .footer-links a { color: rgba(255, 255, 255, 0.88); }
 .site-footer a:hover { color: #fff; }
 .site-footer .muted { color: rgba(255, 255, 255, 0.6); }
-.site-footer .link { color: var(--teal-bright); }
+.site-footer .link { color: var(--accent); }
 
 /* Score colours keep their meaning; the brand ring and bars use teal for strong */
 .tier-strong .ring-fg { stroke: var(--primary); }
@@ -887,7 +892,7 @@ h1, h2, h3 { font-family: var(--head); letter-spacing: -0.015em; }
 .badge-strong { background: #e3f6ec; border-color: #a9e2c4; color: #0f7a43; }
 .pill.is-on { border-color: var(--primary); background: var(--primary-50); color: var(--primary); }
 .tab.is-active, .filter-tab.is-active { color: var(--primary); border-bottom-color: var(--primary); }
-.auth-shell { background: radial-gradient(900px 500px at 0 0, rgba(45, 212, 191, 0.14), transparent 60%), linear-gradient(160deg, var(--navy) 0%, var(--navy-2) 60%, #0d3b4a 100%); }
+.auth-shell { background: radial-gradient(900px 500px at 0 0, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%), linear-gradient(160deg, var(--brand) 0%, var(--brand-2) 60%, var(--brand-3) 100%); }
 .auth-shell .auth-top .back-btn { background: rgba(255, 255, 255, 0.08); color: #fff; border-color: rgba(255, 255, 255, 0.3); }
 .auth-shell .auth-top .lang-switch { color: #fff; }
 .auth-links a { color: rgba(255, 255, 255, 0.78); }
@@ -908,3 +913,35 @@ h1, h2, h3 { font-family: var(--head); letter-spacing: -0.015em; }
 .link-btn-plain { background: none; border: 0; cursor: pointer; font: inherit; }
 .delete-mine { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 12px; }
 .status-card .row-actions { display: flex; flex-wrap: wrap; gap: 8px; text-align: start; white-space: normal; }
+
+/* ---------- Recrify's own looks (pick one; set on <html data-look>) ---------- */
+/* A: "Plum": deep indigo-plum with a violet accent and a warm coral glow. */
+html[data-look="a"] {
+  --brand: #1a1442; --brand-2: #2b1f66; --brand-3: #45205f;
+  --accent: #a78bfa; --accent-soft: #ddd6fe; --accent-ink: #1e1048; --glow-2: #fb7185;
+  --primary: #6d28d9; --primary-600: #5b21b6; --primary-50: #f3effe; --primary-100: #e4dafd;
+  --focus: 0 0 0 3px rgba(109, 40, 217, 0.28);
+  --bg: #f5f4fb; --surface-2: #f8f7fd; --border: #e2def0; --border-strong: #cbc4e2;
+}
+html[data-look="a"] .btn-primary { box-shadow: 0 1px 2px rgba(109, 40, 217, 0.35); }
+/* B: "Ink and saffron": near-black ink with a warm saffron accent and a deep green for scores. */
+html[data-look="b"] {
+  --brand: #11151f; --brand-2: #1b2232; --brand-3: #2a2313;
+  --accent: #fbbf24; --accent-soft: #fde68a; --accent-ink: #2a1a00; --glow-2: #f97316;
+  --primary: #b45309; --primary-600: #92400e; --primary-50: #fff7e6; --primary-100: #fde7c2;
+  --focus: 0 0 0 3px rgba(180, 83, 9, 0.28);
+  --bg: #f7f5f1; --surface-2: #faf8f4; --border: #e7e1d6; --border-strong: #d4cbbb;
+}
+html[data-look="b"] .btn-primary { box-shadow: 0 1px 2px rgba(180, 83, 9, 0.35); }
+html[data-look="b"] .tier-strong .ring-fg { stroke: #15803d; }
+html[data-look="b"] .score-bar.tier-strong span { background: #15803d; }
+
+/* Recrify's own home layout: a centred welcome with the two paths side by side under it. */
+.landing-hero .container { text-align: center; }
+.landing-hero h1, .landing-hero .hero-lead { margin-inline: auto; }
+.landing-hero .trust, .landing-hero .hero-stats { justify-content: center; }
+.landing-hero .path-grid { text-align: start; max-width: 980px; margin-inline: auto; }
+.landing-hero h1 { font-size: clamp(2.4rem, 6vw, 4.2rem); letter-spacing: -0.03em; }
+.landing-hero .path-card { border-radius: 20px; }
+.landing-hero .path-card:first-child { border-top: 4px solid var(--accent); }
+.landing-hero .path-card:last-child { border-top: 4px solid var(--glow-2); }
