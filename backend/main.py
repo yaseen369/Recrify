@@ -150,33 +150,48 @@ def _is_model_error(status_code: int, body: str) -> bool:
     return status_code in (400, 404, 410, 422) and bool(_MODEL_ERROR_RE.search(body or ""))
 
 
-async def hf_generate_text(prompt: str, max_new_tokens: int = 512, temperature: float = 0.7) -> str:
-    """
-    Calls HuggingFace Router (OpenAI-compatible chat endpoint) and returns generated text.
-    """
+class AIReply:
+    """What the model sent back: its text, why it stopped ("stop", or "length" when cut off) and which model answered."""
+
+    def __init__(self, text: str, finish_reason: str, model: str):
+        self.text = text
+        self.finish_reason = (finish_reason or "").lower()
+        self.model = model
+
+
+_JSON_MODE_OFF = {"off": _clean_env("AI_JSON_MODE", "on").lower() in ("off", "0", "false", "no")}
+_NO_JSON_MODE = set()  # models whose endpoint refused JSON mode once; not asked again until restart
+
+
+async def _chat(prompt: str, max_new_tokens: int, temperature: float, model: str | None = None, json_mode: bool = False) -> AIReply:
+    """One call to the OpenAI-compatible chat endpoint (Cloudflare Workers AI or Hugging Face)."""
     if not HF_API_KEY:
         raise HTTPException(status_code=503, detail="The AI service is not configured on the server (HF_API_KEY is missing).")
     if AI_URL_PROBLEM:
         raise HTTPException(status_code=503, detail=f"The AI service is not configured correctly on the server: {AI_URL_PROBLEM}")
 
-    headers = {
-        "Authorization": f"Bearer {HF_API_KEY}",
-        "Content-Type": "application/json"
-    }
-
+    headers = {"Authorization": f"Bearer {HF_API_KEY}", "Content-Type": "application/json"}
     payload = {
-        "model": _ACTIVE_MODEL["name"],
-        "messages": [
-            {"role": "user", "content": prompt}
-        ],
+        "model": model or _ACTIVE_MODEL["name"],
+        "messages": [{"role": "user", "content": prompt}],
         "max_tokens": max_new_tokens,
         "temperature": temperature,
     }
+    if json_mode and not _JSON_MODE_OFF["off"] and payload["model"] not in _NO_JSON_MODE:
+        payload["response_format"] = {"type": "json_object"}
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with httpx.AsyncClient(timeout=90.0) as client:
         response = await client.post(HF_API_URL, headers=headers, json=payload)
+        # Not every model or endpoint takes JSON mode; ask again without it rather than fail.
+        if response.status_code >= 400 and "response_format" in payload and not _is_model_error(response.status_code, response.text):
+            logger.warning(f"JSON mode was not accepted by '{payload['model']}' ({response.status_code}): {response.text[:300]}. Asking again without it.")
+            payload.pop("response_format")
+            response = await client.post(HF_API_URL, headers=headers, json=payload)
+            if response.status_code < 400:
+                _NO_JSON_MODE.add(payload["model"])
         if (
             response.status_code >= 400
+            and model is None
             and HF_FALLBACK_MODEL
             and payload["model"] != HF_FALLBACK_MODEL
             and _is_model_error(response.status_code, response.text)
@@ -186,28 +201,137 @@ async def hf_generate_text(prompt: str, max_new_tokens: int = 512, temperature: 
                 f"Retrying with fallback model '{HF_FALLBACK_MODEL}'. Update HF_MODEL_NAME to stop this retry."
             )
             payload["model"] = HF_FALLBACK_MODEL
+            payload.pop("response_format", None)
             response = await client.post(HF_API_URL, headers=headers, json=payload)
             if response.status_code < 400:
                 _ACTIVE_MODEL["name"] = HF_FALLBACK_MODEL
         if response.status_code >= 400:
-            logger.error(f"HuggingFace API error: {response.status_code} - {response.text}")
-            raise HTTPException(status_code=500, detail=f"HuggingFace API error: {response.text}")
+            logger.error(f"AI API error: {response.status_code} - {response.text[:1000]}")
+            raise HTTPException(status_code=500, detail=f"HuggingFace API error: {response.text[:500]}")
 
         data = response.json()
-        # OpenAI-style format: {"choices": [{"message": {"content": "..."}}, ...]}
         try:
-            generated = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
         except Exception as e:
-            logger.error(f"Unexpected HuggingFace router response format: {data} (error: {e})")
+            logger.error(f"Unexpected AI response format: {str(data)[:500]} (error: {e})")
             raise HTTPException(status_code=500, detail="Unexpected AI response format from HuggingFace router.")
+        # Some endpoints return JSON mode output as an object rather than a string.
+        if isinstance(content, (dict, list)):
+            content = json.dumps(content, ensure_ascii=False)
+        return AIReply(str(content or "").strip(), choice.get("finish_reason") or "", payload["model"])
 
-        return generated.strip()
 
+async def hf_generate_text(prompt: str, max_new_tokens: int = 512, temperature: float = 0.7) -> str:
+    """
+    Calls the OpenAI-compatible chat endpoint and returns the generated text.
+    """
+    reply = await _chat(prompt, max_new_tokens, temperature)
+    return reply.text
+
+
+_FENCE_RE = re.compile(r"```(?:json|JSON)?\s*")
+_TRAILING_COMMA_RE = re.compile(r",\s*([}\]])")
+
+
+def _close_truncated_json(s: str) -> str:
+    """Closes a JSON object that was cut off part-way: ends an open string, drops a dangling key or
+    comma, and adds the missing closing brackets. Returns "" when there is nothing to save."""
+    stack, in_str, esc, last_safe = [], False, False, -1
+    for i, ch in enumerate(s):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+            if not stack:
+                return s[: i + 1]
+        elif ch == ",":
+            last_safe = i
+    if not stack:
+        return ""
+    body = s
+    if in_str:
+        body += '"'
+    candidates = [body]
+    if last_safe > 0:
+        candidates.append(s[:last_safe])  # drop the unfinished last item
+    for cand in candidates:
+        cand = cand.rstrip().rstrip(",").rstrip()
+        if cand.endswith(":"):
+            continue
+        # Re-count what is still open in this candidate.
+        st, ins, es = [], False, False
+        for ch in cand:
+            if ins:
+                if es:
+                    es = False
+                elif ch == "\\":
+                    es = True
+                elif ch == '"':
+                    ins = False
+                continue
+            if ch == '"':
+                ins = True
+            elif ch in "{[":
+                st.append("}" if ch == "{" else "]")
+            elif ch in "}]" and st:
+                st.pop()
+        if ins:
+            continue
+        fixed = cand + "".join(reversed(st))
+        try:
+            json.loads(_TRAILING_COMMA_RE.sub(r"\1", fixed))
+            return fixed
+        except json.JSONDecodeError:
+            continue
+    return ""
+
+
+def parse_ai_json(text: str):
+    """Reads the JSON object out of a model reply: handles code fences, words before or after it,
+    trailing commas, and a reply that was cut off before the end. Returns None when it can't."""
+    if not text:
+        return None
+    cleaned = _FENCE_RE.sub("", text).replace("```", "").strip()
+    start = cleaned.find("{")
+    if start == -1:
+        return None
+    body = cleaned[start:]
+    decoder = json.JSONDecoder()
+    for attempt in (body, _TRAILING_COMMA_RE.sub(r"\1", body)):
+        try:
+            obj, _ = decoder.raw_decode(attempt)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+    repaired = _close_truncated_json(body)
+    if repaired:
+        try:
+            obj = json.loads(_TRAILING_COMMA_RE.sub(r"\1", repaired))
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+    return None
 
 
 async def hf_generate_json(prompt: str, max_new_tokens: int = 512, temperature: float = 0.3) -> dict:
     """
-    Asks the model to return ONLY JSON, then parses it.
+    Asks the model for a JSON object and reads it back, repairing small problems.
+    If the reply still can't be read, asks once more with stricter wording and more room,
+    then tries the fallback model, before giving up.
     """
     json_prompt = f"""{prompt}
 
@@ -215,30 +339,52 @@ Important:
 - Respond ONLY with a valid JSON object.
 - Do not add any explanation, comments, or backticks.
 - Do not include markdown fences.
+- Keep every text value short so the whole object fits.
 """
-    text = await hf_generate_text(json_prompt, max_new_tokens=max_new_tokens, temperature=temperature)
+    strict_prompt = f"""{prompt}
 
-    cleaned = text.strip()
-    # Clean common ```json ... ``` patterns
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`")
-        if cleaned.lower().startswith("json"):
-            cleaned = cleaned[4:].strip()
+Your previous answer could not be read. Reply with ONE JSON object and nothing else:
+- Start with {{ and end with }}.
+- Use double quotes for every key and string, and escape any double quote inside a value as \\".
+- No markdown, no comments, no text before or after the object.
+- Keep each text value under 25 words.
+"""
+    attempts = [
+        (json_prompt, max_new_tokens, temperature, None),
+        (strict_prompt, min(int(max_new_tokens * 1.8) + 200, 3000), 0.0, None),
+    ]
+    if HF_FALLBACK_MODEL and HF_FALLBACK_MODEL != _ACTIVE_MODEL["name"]:
+        attempts.append((strict_prompt, min(int(max_new_tokens * 1.8) + 200, 3000), 0.0, HF_FALLBACK_MODEL))
 
-    try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError:
-        pass
-
-    # Smaller models sometimes wrap the JSON in extra text; parse the outermost {...} block
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    try:
-        if start == -1 or end <= start:
-            raise json.JSONDecodeError("No JSON object found", cleaned, 0)
-        return json.loads(cleaned[start:end + 1])
-    except json.JSONDecodeError as e:
-        logger.error(f"Failed to parse JSON from HuggingFace response: {e}. Raw text: {text}")
-        raise HTTPException(status_code=500, detail="AI response was not valid JSON. Please try again.")
+    partial = None  # a reply that was cut off and repaired; used if no later try does better
+    for n, (p, tokens, temp, model) in enumerate(attempts, start=1):
+        try:
+            reply = await _chat(p, tokens, temp, model=model, json_mode=True)
+        except HTTPException as e:
+            if any(later[3] for later in attempts[n:]):
+                logger.error(f"AI call {n} failed ({e.detail}); trying the fallback model.")
+                continue
+            if partial is not None:
+                return partial
+            raise
+        data = parse_ai_json(reply.text)
+        if data is not None and reply.finish_reason == "length" and n < len(attempts):
+            # Cut off by the length limit: keep the repaired part, but ask again with more room for the rest.
+            logger.warning(f"AI reply {n} was cut off at {tokens} tokens (model {reply.model}); asking again with more room.")
+            if partial is None or len(data) >= len(partial):
+                partial = data
+            continue
+        if data is not None:
+            if n > 1 or reply.finish_reason == "length":
+                logger.warning(f"AI JSON read on attempt {n} (model {reply.model}, finish_reason={reply.finish_reason or 'n/a'}).")
+            return data
+        logger.error(
+            f"AI reply {n} of {len(attempts)} was not valid JSON (model {reply.model}, finish_reason={reply.finish_reason or 'n/a'}, "
+            f"{len(reply.text)} chars). First 500 chars: {reply.text[:500]!r}"
+        )
+    if partial is not None:
+        return partial
+    raise HTTPException(status_code=502, detail="AI response was not valid JSON. Please try again.")
 
 
 # --- Health check (used by hosting platforms) ---
@@ -463,7 +609,7 @@ Return a JSON object with exactly these keys:
 Only use evidence that is really in the resume. Return valid JSON only.
 """
         logger.info("Calling the AI for the resume review.")
-        raw_evaluation = await hf_generate_json(prompt, max_new_tokens=1100, temperature=0.2)
+        raw_evaluation = await hf_generate_json(prompt, max_new_tokens=1800, temperature=0.2)
         evaluation = normalize_evaluation(raw_evaluation)
         token = sign("resume", {
             "score": evaluation["match_score"], "ats": evaluation, "text": extracted_text,
