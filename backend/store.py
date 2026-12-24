@@ -292,6 +292,19 @@ def list_jobs(company_id, only_open=False):
         return [dict(r) for r in c.execute(stmt).mappings().all()]
 
 
+def list_public_jobs(limit=300):
+    """Open roles from every company, newest first, for the public job board."""
+    stmt = (
+        select(jobs, companies.c.name.label("company_name"), companies.c.slug.label("company_slug"))
+        .select_from(jobs.join(companies, jobs.c.company_id == companies.c.id))
+        .where(jobs.c.status == "open")
+        .order_by(jobs.c.created_at.desc())
+        .limit(limit)
+    )
+    with engine().connect() as c:
+        return [dict(r) for r in c.execute(stmt).mappings().all()]
+
+
 def get_job(company_id, job_id):
     with engine().connect() as c:
         return _one(c, select(jobs).where(jobs.c.id == job_id, jobs.c.company_id == company_id))

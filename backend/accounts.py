@@ -339,6 +339,17 @@ def _public_company(slug):
     return row
 
 
+@router.get("/public/jobs")
+def public_jobs():
+    """Every open role on Recrify, for job seekers. Only what a careers page already shows."""
+    out = []
+    for row in store.list_public_jobs():
+        job = store.job_out(row)
+        job["company"] = {"name": row["company_name"], "slug": row["company_slug"]}
+        out.append(job)
+    return {"jobs": out}
+
+
 @router.get("/public/companies/{slug}")
 def public_company(slug: str):
     row = _public_company(slug)

@@ -144,6 +144,8 @@ check("jobs: other company's workspace is empty", c.get("/api/workspace", header
 pub = c.get("/api/public/companies/nile-tech").json()
 check("careers page: shows company and open role", pub["company"]["name"] == "Nile Tech" and len(pub["jobs"]) == 1 and "email" not in pub["company"], pub)
 check("careers page: unknown company 404", c.get("/api/public/companies/nope-nope").status_code == 404)
+board = c.get("/api/public/jobs").json()["jobs"]
+check("job board: lists the open role with its company, nothing private", len(board) == 1 and board[0]["id"] == JOB["id"] and board[0]["company"] == {"name": "Nile Tech", "slug": "nile-tech"} and "email" not in json.dumps(board), board)
 
 # apply via public page with signed tokens
 url = f"/api/public/companies/nile-tech/jobs/{JOB['id']}/applications"
@@ -178,6 +180,7 @@ c.patch(f"/api/jobs/{JOB['id']}", headers=auth(TA), json={"requirements": JOBDES
 r = c.post(url, json={**body, "email": "new@example.com"}); check("apply: role changed mid-application -> 409", r.status_code == 409, r.text)
 c.patch(f"/api/jobs/{JOB['id']}", headers=auth(TA), json={"status": "closed"})
 check("close role: hidden from careers page", c.get("/api/public/companies/nile-tech").json()["jobs"] == [])
+check("close role: hidden from job board", c.get("/api/public/jobs").json()["jobs"] == [])
 r = c.post(url, json={**body, "email": "new2@example.com"}); check("close role: applications refused (410)", r.status_code == 410, r.text)
 check("close role: bad status rejected", c.patch(f"/api/jobs/{JOB['id']}", headers=auth(TA), json={"status": "paused"}).status_code == 400)
 # sourcing
