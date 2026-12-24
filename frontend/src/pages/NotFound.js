@@ -8,7 +8,7 @@ import { t } from "../lib/i18n";
 export default function NotFound({ title, message, company }) {
   const href = company ? `#${careersPath(company.slug)}` : "#/";
   return (
-    <PublicLayout company={company} variant={company ? "careers" : "product"}>
+    <PublicLayout company={company} variant={company ? "careers" : "product"} back={company ? `/c/${encodeURIComponent(company.slug)}` : "/"}>
       <div className="container narrow section">
         <EmptyState
           icon={<FiCompass />}

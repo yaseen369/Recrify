@@ -5,7 +5,7 @@ import { Spinner } from "./components/ui";
 import { PublicLayout } from "./components/SiteLayout";
 import { pingBackend, publicApi } from "./lib/api";
 import { I18nProvider, t, useI18n } from "./lib/i18n";
-import { navigate, parseRoute } from "./lib/router";
+import { navigate, parseRoute, notePage } from "./lib/router";
 import { DEMO_COMPANY, readSession, useCompanyWorkspace, useDemoStore, writeSession } from "./lib/workspace";
 import JobBoardPage from "./pages/JobBoardPage";
 import LandingPage from "./pages/LandingPage";
@@ -21,9 +21,10 @@ import NotFound from "./pages/NotFound";
 export { parseRoute, navigate } from "./lib/router";
 
 function useHashRoute() {
-  const [hash, setHash] = useState(() => window.location.hash);
+  const [hash, setHash] = useState(() => { notePage(window.location.hash); return window.location.hash; });
   useEffect(() => {
     const onChange = () => {
+      notePage(window.location.hash);
       setHash(window.location.hash);
       window.scrollTo?.(0, 0);
     };

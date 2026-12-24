@@ -43,3 +43,38 @@ export function careersPath(slug, jobId, apply = false) {
   if (!jobId) return base;
   return `${base}/jobs/${encodeURIComponent(jobId)}${apply ? "/apply" : ""}`;
 }
+
+// Pages opened in this tab, so a Back button returns to the page the person came from.
+// With nothing to go back to (a shared link opened directly), Back goes to a sensible parent page.
+const trail = [];
+let replacing = false;
+export function notePage(hash) {
+  const h = hash && hash !== "#" ? hash : "#/";
+  if (replacing) {
+    // Going up to a parent page replaces the current one, so Back never bounces between the two.
+    replacing = false;
+    if (trail.length) trail[trail.length - 1] = h;
+    else trail.push(h);
+    return;
+  }
+  if (trail.length > 1 && trail[trail.length - 2] === h) trail.pop();
+  else if (trail[trail.length - 1] !== h) trail.push(h);
+}
+export function canGoBack() {
+  return trail.length > 1;
+}
+export function goBack(fallback = "/") {
+  if (canGoBack()) {
+    window.history.back();
+    return;
+  }
+  const target = `#${fallback.startsWith("/") ? fallback : `/${fallback}`}`;
+  if (window.location.hash === target) return;
+  replacing = true;
+  window.history.replaceState(window.history.state, "", target);
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+}
+export function resetTrailForTests() {
+  trail.length = 0;
+  replacing = false;
+}

@@ -72,7 +72,7 @@ export default function StatusPage({ code, demo }) {
   }, [code, demo]);
 
   return (
-    <PublicLayout>
+    <PublicLayout back="/">
       <div className="container narrow section">
         <div className="apply-head">
           <span className="eyebrow">{t("Application status")}</span>

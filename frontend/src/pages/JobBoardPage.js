@@ -89,7 +89,7 @@ export default function JobBoardPage({ demoJobs }) {
   const hasSamples = visible.some((j) => j.sample);
 
   return (
-    <PublicLayout>
+    <PublicLayout back="/">
       <section className="hero">
         <div className="container">
           <span className="eyebrow">{t("For job seekers")}</span>

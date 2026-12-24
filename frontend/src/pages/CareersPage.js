@@ -26,7 +26,7 @@ export default function CareersPage({ company, jobs }) {
   }, [jobs, query, location]);
 
   return (
-    <PublicLayout company={company} variant="careers">
+    <PublicLayout company={company} variant="careers" back="/jobs">
       {isDemo && (
         <div className="demo-banner">
           <div className="container">

@@ -1,5 +1,5 @@
 import React from "react";
-import { FiArrowLeft, FiArrowRight, FiBriefcase, FiClock, FiMapPin, FiShare2, FiUser } from "react-icons/fi";
+import { FiArrowRight, FiBriefcase, FiClock, FiMapPin, FiShare2, FiUser } from "react-icons/fi";
 import { PublicLayout } from "../components/SiteLayout";
 import { CopyButton } from "../components/ui";
 import { parseJobText, formatDate } from "../lib/jobs";
@@ -16,9 +16,8 @@ export default function JobPage({ company, job }) {
   const applyHref = `#${careersPath(company.slug, job.id, true)}`;
   const shareUrl = careersUrl(company.slug, job.id);
   return (
-    <PublicLayout company={company} variant="careers">
+    <PublicLayout company={company} variant="careers" back={careersPath(company.slug)}>
       <div className="container section">
-        <a className="back-link" href={`#${careersPath(company.slug)}`}><FiArrowLeft className="flip-rtl" /> {t("All roles")}</a>
         <div className="job-layout">
           <article className="job-article">
             <h1>{job.title}</h1>

@@ -9,6 +9,7 @@ import JobsSection from "./JobsSection";
 import CandidatesSection from "./CandidatesSection";
 import SourcingSection from "./SourcingSection";
 import SettingsSection from "./SettingsSection";
+import { BackButton } from "../../components/BackButton";
 
 const NAV_KEYS = ["overview", "jobs", "candidates", "sourcing", "settings"];
 
@@ -99,7 +100,12 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
             <span className="hide-mobile small" dir="auto">{company.name}</span>
           </div>
         </header>
-        <div className="hr-content">{content}</div>
+        <div className="hr-content">
+          {section !== "overview" && (
+            <div className="hr-back"><BackButton fallback={section === "jobs" && route.jobId ? "/hr/jobs" : "/hr"} /></div>
+          )}
+          {content}
+        </div>
       </div>
     </div>
   );

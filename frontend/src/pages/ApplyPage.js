@@ -11,7 +11,7 @@ import {
   clamp, ensureArray, normalizeAts, questionLimitFromJob, safeInterviewScoreFromAnswers, scoreFromInterview, uid,
 } from "../lib/core";
 import { jobLocation } from "../lib/jobs";
-import { careersPath } from "../lib/router";
+import { careersPath, goBack } from "../lib/router";
 import { interviewLangFor, t, useI18n } from "../lib/i18n";
 import { useInterview } from "../hooks/useInterview";
 import InterviewRoom from "./InterviewRoom";
@@ -210,6 +210,21 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
     }
   }
 
+  // Back steps through the application; in a running interview it asks first, like Exit.
+  function stepBack() {
+    if (inProgress) {
+      if (!window.confirm(t("Leave the interview? Your answers so far won't be saved."))) return;
+      window.location.hash = roleHref;
+      return;
+    }
+    if (step === 1 || step === 2) {
+      setStep(step - 1);
+      window.scrollTo?.(0, 0);
+      return;
+    }
+    goBack(careersPath(company.slug, step === 3 ? "" : job.id));
+  }
+
   function leaveInterview() {
     if (inProgress && !window.confirm(t("Leave the interview? Your answers so far won't be saved."))) return;
     window.location.hash = roleHref;
@@ -224,6 +239,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
       company={company}
       variant="careers"
       minimalHeader
+      back={{ onClick: stepBack }}
       headerExtra={step < 3 && (
         <button className="btn btn-ghost btn-sm" onClick={leaveInterview}><FiX /> {t("Exit application")}</button>
       )}

@@ -8,6 +8,7 @@ import { rankApplications } from "./pages/hr/useRanking";
 import { mergeSeedRecords } from "./lib/core";
 import { parseJobText, timeAgo } from "./lib/jobs";
 import { toCsv } from "./lib/csv";
+import { resetTrailForTests } from "./lib/router";
 import AR from "./lib/i18n-ar";
 import { RETIRED_SEED_APP_IDS, SEEDED_APPLICATIONS, SEEDED_JOBS } from "./seedData";
 import { pickBrowserVoice } from "./hooks/useInterview";
@@ -218,6 +219,7 @@ function bodyOf(call) {
 }
 
 beforeEach(() => {
+  resetTrailForTests();
   localStorage.clear();
   sessionStorage.clear();
   window.location.hash = "";
@@ -491,6 +493,82 @@ describe("main page and job board for job seekers", () => {
     await go("#/");
     expect(screen.getByRole("link", { name: /open workspace/i })).toHaveAttribute("href", "#/hr");
     await screen.findByRole("link", { name: /see all \d+ roles/i });
+  });
+});
+
+describe("back button on inner pages", () => {
+  const topBack = () => screen.getAllByRole("button", { name: /^back$/i })[0];
+
+  test("a page opened from a shared link goes back to its parent page", async () => {
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh";
+    render(<App />);
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/c/demo");
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/jobs");
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/");
+    expect(screen.queryByRole("button", { name: /^back$/i })).not.toBeInTheDocument();
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
+  });
+
+  test("after moving between pages, Back returns to the page the person came from", async () => {
+    const back = jest.spyOn(window.history, "back").mockImplementation(() => {});
+    window.location.hash = "#/jobs";
+    render(<App />);
+    await go("#/c/demo/jobs/demo_devops");
+    fireEvent.click(topBack());
+    expect(back).toHaveBeenCalledTimes(1);
+    back.mockRestore();
+    await act(async () => {});
+  });
+
+  test("sign-in, status and recruiter pages have Back too, and it points the right way in Arabic", async () => {
+    window.location.hash = "#/login";
+    render(<App />);
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/");
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
+    resetTrailForTests();
+    await go("#/status/abc");
+    expect(topBack()).toBeInTheDocument();
+    resetTrailForTests();
+    await go("#/login");
+    fireEvent.click(screen.getByRole("button", { name: /explore the demo workspace/i }));
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    expect(screen.queryByRole("button", { name: /^back$/i })).not.toBeInTheDocument();
+    resetTrailForTests();
+    await go("#/hr/candidates/seed_backend_developer_riyadh");
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/hr");
+    resetTrailForTests();
+    await go("#/hr/jobs/new");
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/hr/jobs");
+    fireEvent.click(screen.getByRole("button", { name: /التبديل إلى العربية/ }));
+    const arBack = await screen.findByRole("button", { name: "رجوع" });
+    expect(document.documentElement.dir).toBe("rtl");
+    expect(arBack.querySelector("svg")).toHaveClass("flip-rtl");
+  });
+
+  test("in the application, Back steps back, and asks before leaving a running interview", async () => {
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    expect(screen.getByRole("heading", { name: /upload your resume/i })).toBeInTheDocument();
+    fireEvent.click(topBack());
+    expect(screen.getByLabelText(/full name/i)).toHaveValue("Jane Tester");
+    fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await screen.findByText(/question 1: tell me about an api/i);
+    window.confirm = jest.fn(() => false);
+    fireEvent.click(topBack());
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/leave the interview/i));
+    expect(screen.getByText(/question 1: tell me about an api/i)).toBeInTheDocument();
+    window.confirm = jest.fn(() => true);
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/c/demo/jobs/seed_backend_developer_riyadh");
   });
 });
 

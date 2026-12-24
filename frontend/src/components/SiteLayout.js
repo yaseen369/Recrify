@@ -2,6 +2,7 @@ import React from "react";
 import { FiGlobe, FiLock } from "react-icons/fi";
 import { Logo } from "./ui";
 import { readSession } from "../lib/workspace";
+import { PageBack } from "./BackButton";
 import { t, useI18n } from "../lib/i18n";
 
 export function LanguageSwitch({ compact = false }) {
@@ -82,11 +83,16 @@ export function SiteFooter({ variant = "product" }) {
   );
 }
 
-export function PublicLayout({ children, minimalHeader, headerExtra, company, variant = "product" }) {
+// back: where the Back button goes when there's no earlier page ("/jobs"), or { onClick } to handle it.
+export function PublicLayout({ children, minimalHeader, headerExtra, company, variant = "product", back }) {
+  const backProps = typeof back === "string" ? { fallback: back } : back;
   return (
     <div className="public-shell">
       <SiteHeader minimal={minimalHeader} company={company} variant={variant}>{headerExtra}</SiteHeader>
-      <main className="public-main">{children}</main>
+      <main className="public-main">
+        {backProps && <PageBack {...backProps} />}
+        {children}
+      </main>
       <SiteFooter variant={variant} />
     </div>
   );

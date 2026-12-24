@@ -721,3 +721,11 @@ button.chip:hover { background: var(--primary-100); }
   .path-grid { grid-template-columns: 1fr; }
   .board-filters .input { width: 100%; }
 }
+
+/* Back button on inner pages */
+.back-btn { display: inline-flex; align-items: center; gap: 6px; background: none; border: 0; padding: 6px 2px; color: var(--muted); font: inherit; font-weight: 600; font-size: 0.92rem; cursor: pointer; border-radius: 8px; }
+.back-btn:hover { color: var(--text); }
+.back-btn:focus-visible { outline: none; box-shadow: var(--focus); }
+.page-back { padding-top: 16px; margin-bottom: -8px; }
+.hr-back { margin-bottom: 10px; }
+.auth-top { inset-inline-start: 16px; display: flex; justify-content: space-between; align-items: center; }
