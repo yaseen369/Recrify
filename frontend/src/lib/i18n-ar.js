@@ -650,7 +650,17 @@ const AR = {
   "Continue in WhatsApp": "تابع في واتساب",
   "Continue in my mail app": "تابع في تطبيق البريد",
   "Send a question, a complaint or feedback by email or WhatsApp. We read every message.": "أرسل سؤالاً أو شكوى أو ملاحظة بالبريد الإلكتروني أو واتساب. نقرأ كل رسالة.",
-  "Message type": "نوع الرسالة"
+  "Message type": "نوع الرسالة",
+  "AI hiring, explained": "توظيف بالذكاء الاصطناعي، مع الأسباب",
+  "Jobs and hiring,": "وظائف وتوظيف،",
+  "in Arabic and English": "بالعربية والإنجليزية",
+  "Free to apply and to post": "التقديم ونشر الوظائف مجاناً",
+  "A score with reasons for every applicant": "درجة مع أسبابها لكل متقدم",
+  "People make the decision": "القرار للناس دائماً",
+  "open roles": "وظيفة متاحة",
+  "languages, Arabic and English": "لغتان، العربية والإنجليزية",
+  "Free": "مجاني",
+  "for job seekers and companies": "للباحثين عن عمل وللشركات"
 };
 
 export default AR;

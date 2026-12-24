@@ -772,3 +772,124 @@ button.chip:hover { background: var(--primary-100); }
 .auth-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; margin-top: 18px; }
 .auth-links a { color: var(--text-muted, #64748b); text-decoration: none; }
 .auth-links a:hover { text-decoration: underline; }
+
+/* =====================================================================
+   Look and feel: deep navy and teal, the same family as Hiring Tracker.
+   This block only changes colours, fonts and surfaces; layout stays above.
+   ===================================================================== */
+:root {
+  --navy: #0b1f3a;
+  --navy-2: #0f2f4f;
+  --teal-bright: #2dd4bf;
+  --bg: #f1f5f9;
+  --surface: #ffffff;
+  --surface-2: #f6f9fc;
+  --text: #0f172a;
+  --text-2: #334155;
+  --muted: #5b6b80;
+  --border: #dbe3ec;
+  --border-strong: #c3cfdc;
+  --primary: #0f766e;
+  --primary-600: #0b5f59;
+  --primary-50: #e6f6f3;
+  --primary-100: #c9ede6;
+  --radius: 14px;
+  --radius-sm: 10px;
+  --radius-lg: 18px;
+  --focus: 0 0 0 3px rgba(15, 118, 110, 0.28);
+  --head: "Space Grotesk", "Inter", system-ui, sans-serif;
+}
+h1, h2, h3 { font-family: var(--head); letter-spacing: -0.015em; }
+[dir="rtl"] h1, [dir="rtl"] h2, [dir="rtl"] h3, [dir="rtl"] .logo-text { font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif; letter-spacing: 0; }
+.logo-text { font-family: var(--head); }
+
+/* Buttons: rounder and a little taller */
+.btn { border-radius: 12px; height: 44px; padding: 0 18px; }
+.btn-sm { height: 34px; border-radius: 10px; padding: 0 12px; }
+.btn-lg { height: 52px; padding: 0 26px; border-radius: 12px; }
+.btn-primary { background: var(--primary); box-shadow: 0 1px 2px rgba(15, 118, 110, 0.35); }
+.btn-primary:hover:not(:disabled) { background: var(--primary-600); }
+.btn-secondary:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+
+/* Back: a pill, as in Hiring Tracker */
+.back-btn { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding-inline: 12px 16px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); font-weight: 600; cursor: pointer; }
+.back-btn:hover { border-color: var(--primary); color: var(--primary); }
+
+/* Top bar: navy */
+.site-header { background: var(--navy); border-bottom: 0; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.site-header .logo, .site-header .logo-text, .site-header .company-logo { color: #fff; }
+.site-header .logo-text small { color: rgba(255, 255, 255, 0.65); }
+.site-header .logo-mark, .hr-sidebar .logo-mark { color: var(--teal-bright); }
+.site-header .logo-mark path, .hr-sidebar .logo-mark path { fill: var(--navy); }
+.site-header .nav-link { color: rgba(255, 255, 255, 0.86); }
+.site-header .nav-link:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.site-header .btn-ghost { color: #fff; border: 1px solid rgba(255, 255, 255, 0.45); border-radius: 999px; }
+.site-header .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.site-header .company-mark { background: var(--teal-bright); color: var(--navy); }
+
+/* Main page: full-screen navy welcome with a teal glow */
+.hero.landing-hero {
+  color: #fff; border-bottom: 0; padding: clamp(40px, 7vw, 88px) 0 clamp(40px, 6vw, 72px);
+  min-height: calc(100vh - 64px); min-height: calc(100svh - 64px); display: flex; align-items: center;
+  background:
+    radial-gradient(1100px 520px at 85% 15%, rgba(45, 212, 191, 0.2), transparent 60%),
+    radial-gradient(800px 480px at 5% 95%, rgba(245, 185, 66, 0.1), transparent 60%),
+    linear-gradient(160deg, var(--navy) 0%, var(--navy-2) 55%, #0d3b4a 100%);
+}
+.landing-hero h1 { color: #fff; font-size: clamp(2.1rem, 5vw, 3.4rem); line-height: 1.05; font-weight: 700; }
+.landing-hero h1 .hl { color: var(--teal-bright); }
+.landing-hero .hero-lead { color: rgba(255, 255, 255, 0.86); }
+.hero-eyebrow { display: inline-block; margin: 0 0 16px; padding: 6px 12px; border-radius: 999px; background: rgba(45, 212, 191, 0.14); color: #99f6e4; font-size: 0.9rem; font-weight: 600; }
+.trust { list-style: none; padding: 0; margin: 18px 0 0; display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 0.95rem; color: rgba(255, 255, 255, 0.9); }
+.trust li::before { content: "✓"; margin-inline-end: 8px; font-weight: 700; color: var(--teal-bright); }
+.landing-hero .path-card { border: 0; box-shadow: 0 30px 60px -24px rgba(0, 0, 0, 0.55); color: var(--text); }
+.landing-hero .path-card .btn-primary { background: var(--primary); }
+.landing-hero .hero-stats { display: flex; flex-wrap: wrap; gap: 12px 36px; margin: 30px 0 0; padding: 0; list-style: none; }
+.landing-hero .hero-stats li { display: grid; }
+.landing-hero .hero-stats b { font: 700 1.6rem var(--head); color: #fff; unicode-bidi: isolate; }
+.landing-hero .hero-stats span { font-size: 0.88rem; color: rgba(255, 255, 255, 0.7); }
+[dir="rtl"] .landing-hero .hero-stats b { font-family: "IBM Plex Sans Arabic", sans-serif; }
+
+/* Steps of hiring: a navy band */
+.how-band { background: var(--navy); color: #fff; }
+.how-band .how-step { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.1); }
+.how-band .how-step .muted, .how-band .muted { color: rgba(255, 255, 255, 0.72); }
+.how-band h2, .how-band h3 { color: #fff; }
+.how-band .how-icon { background: rgba(45, 212, 191, 0.16); color: var(--teal-bright); }
+.how-band .btn-primary { background: var(--teal-bright); color: #062a26; }
+.how-band .btn-primary:hover:not(:disabled) { background: #5eead4; }
+.how-band .btn-ghost { color: #fff; border: 1px solid rgba(255, 255, 255, 0.4); }
+.how-band .btn-ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); }
+
+/* Cards and icons pick up the teal */
+.how-icon, .stat-icon, .empty-icon, .job-icon { background: var(--primary-50); color: var(--primary); }
+.job-card:hover { border-color: var(--primary-100); }
+.eyebrow { color: var(--primary); }
+
+/* Hiring workspace: navy sidebar with teal highlights */
+.hr-sidebar { background: var(--navy); }
+.hr-sidebar .logo { color: var(--teal-bright); }
+.hr-nav-item.is-active { background: rgba(45, 212, 191, 0.16); color: #fff; box-shadow: inset 3px 0 0 var(--teal-bright); }
+[dir="rtl"] .hr-nav-item.is-active { box-shadow: inset -3px 0 0 var(--teal-bright); }
+.hr-nav-item.is-active svg { color: var(--teal-bright); }
+.demo-banner { background: #fff7e6; border-bottom-color: #f5d28a; }
+
+/* Footer: navy, like the top bar */
+.site-footer { background: var(--navy); border-top: 0; color: rgba(255, 255, 255, 0.75); }
+.site-footer a, .footer-links a { color: rgba(255, 255, 255, 0.88); }
+.site-footer a:hover { color: #fff; }
+.site-footer .muted { color: rgba(255, 255, 255, 0.6); }
+.site-footer .link { color: var(--teal-bright); }
+
+/* Score colours keep their meaning; the brand ring and bars use teal for strong */
+.tier-strong .ring-fg { stroke: var(--primary); }
+.score-bar.tier-strong span { background: var(--primary); }
+.badge-strong { background: #e3f6ec; border-color: #a9e2c4; color: #0f7a43; }
+.pill.is-on { border-color: var(--primary); background: var(--primary-50); color: var(--primary); }
+.tab.is-active, .filter-tab.is-active { color: var(--primary); border-bottom-color: var(--primary); }
+.auth-shell { background: radial-gradient(900px 500px at 0 0, rgba(45, 212, 191, 0.14), transparent 60%), linear-gradient(160deg, var(--navy) 0%, var(--navy-2) 60%, #0d3b4a 100%); }
+.auth-shell .auth-top .back-btn { background: rgba(255, 255, 255, 0.08); color: #fff; border-color: rgba(255, 255, 255, 0.3); }
+.auth-shell .auth-top .lang-switch { color: #fff; }
+.auth-links a { color: rgba(255, 255, 255, 0.78); }
+.auth-card { border: 0; box-shadow: 0 30px 60px -24px rgba(0, 0, 0, 0.55); }
+.form-card .grid-2 + .field { margin-top: 16px; }

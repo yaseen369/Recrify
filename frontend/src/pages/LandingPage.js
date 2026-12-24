@@ -29,8 +29,14 @@ export default function LandingPage({ onTryDemo, demoJobs }) {
     <PublicLayout>
       <section className="hero landing-hero">
         <div className="container">
-          <h1>{t("Jobs and hiring, in Arabic and English")}</h1>
+          <span className="hero-eyebrow">{t("AI hiring, explained")}</span>
+          <h1>{t("Jobs and hiring,")} <span className="hl">{t("in Arabic and English")}</span></h1>
           <p className="hero-lead">{t("Find a job and apply in minutes, or hire the right people faster.")}</p>
+          <ul className="trust">
+            <li>{t("Free to apply and to post")}</li>
+            <li>{t("A score with reasons for every applicant")}</li>
+            <li>{t("People make the decision")}</li>
+          </ul>
           <div className="path-grid">
             <div className="path-card">
               <span className="how-icon"><FiSearch /></span>
@@ -56,6 +62,11 @@ export default function LandingPage({ onTryDemo, demoJobs }) {
               <p className="muted small">{t("No card needed. You can post your first role in about two minutes.")}</p>
             </div>
           </div>
+          <ul className="hero-stats">
+            <li><b>{roles.length}</b><span>{t("open roles")}</span></li>
+            <li><b>2</b><span>{t("languages, Arabic and English")}</span></li>
+            <li><b>{t("Free")}</b><span>{t("for job seekers and companies")}</span></li>
+          </ul>
         </div>
       </section>
 
@@ -82,7 +93,7 @@ export default function LandingPage({ onTryDemo, demoJobs }) {
         </div>
       </section>
 
-      <section className="container section how-it-works">
+      <section className="how-band"><div className="container section how-it-works">
         <h2>{t("How hiring works")}</h2>
         <div className="how-grid">
           <div className="how-step">
@@ -105,7 +116,7 @@ export default function LandingPage({ onTryDemo, demoJobs }) {
           <a className="btn btn-primary btn-lg" href="#/signup">{t("Get started")} <FiArrowRight className="flip-rtl" /></a>
           <a className="btn btn-ghost btn-lg" href="#/c/demo">{t("See a sample careers page")}</a>
         </div>
-      </section>
+      </div></section>
     </PublicLayout>
   );
 }

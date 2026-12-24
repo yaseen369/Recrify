@@ -94,8 +94,9 @@ export default function JobsSection({ ws, company, counts, go, openNew = false }
                   <td className="hide-mobile small">{t("Resume {r}% · Interview {i}%", { r: Math.round(job.weightResume * 100), i: Math.round((1 - job.weightResume) * 100) })}<div className="muted">{t("{n} questions", { n: job.questionCount })}</div></td>
                   <td><button className="link-btn" onClick={() => go("candidates", job.id)}><FiUsers /> {counts[job.id] || 0}</button></td>
                   <td className="row-actions">
-                    <CopyButton text={careersUrl(company.slug, job.id)} label={t("Link")} className="btn btn-ghost btn-sm hide-mobile" />
-                    <a className="icon-btn" href={`#${careersPath(company.slug, job.id)}`} target="_blank" rel="noreferrer" aria-label={t("View {title} on careers page", { title: job.title })} title={t("View on careers page")}><FiEye /></a>
+                    {/* A closed role is off the careers page, so there's no link to share or open. */}
+                    {job.status !== "closed" && <CopyButton text={careersUrl(company.slug, job.id)} label={t("Link")} className="btn btn-ghost btn-sm hide-mobile" />}
+                    {job.status !== "closed" && <a className="icon-btn" href={`#${careersPath(company.slug, job.id)}`} target="_blank" rel="noreferrer" aria-label={t("View {title} on careers page", { title: job.title })} title={t("View on careers page")}><FiEye /></a>}
                     <button className="icon-btn" onClick={() => { setEditing(job); setFormOpen(true); }} aria-label={t("Edit {title}", { title: job.title })} title={t("Edit role")}><FiEdit2 /></button>
                     <button className="icon-btn" onClick={() => toggleOpen(job)} aria-label={job.status === "closed" ? t("Reopen {title}", { title: job.title }) : t("Close {title}", { title: job.title })} title={job.status === "closed" ? t("Reopen role") : t("Close role")}>
                       {job.status === "closed" ? <FiPlay /> : <FiPause />}
