@@ -3,7 +3,6 @@ import { FiAlertCircle, FiArrowLeft, FiArrowRight } from "react-icons/fi";
 import { Field, Logo, Spinner } from "../components/ui";
 import { LanguageSwitch } from "../components/SiteLayout";
 import { accountApi } from "../lib/api";
-import { navigate } from "../lib/router";
 import { interviewLangFor, t, useI18n } from "../lib/i18n";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -13,7 +12,7 @@ function AuthShell({ title, subtitle, children, footer }) {
     <div className="auth-shell">
       <div className="auth-top"><LanguageSwitch /></div>
       <div className="auth-card card">
-        <Logo onClick={() => navigate("/")} />
+        <Logo />
         <h1>{title}</h1>
         {subtitle && <p className="muted">{subtitle}</p>}
         {children}

@@ -7,6 +7,7 @@ import { pingBackend, publicApi } from "./lib/api";
 import { I18nProvider, t, useI18n } from "./lib/i18n";
 import { navigate, parseRoute } from "./lib/router";
 import { DEMO_COMPANY, readSession, useCompanyWorkspace, useDemoStore, writeSession } from "./lib/workspace";
+import JobBoardPage from "./pages/JobBoardPage";
 import LandingPage from "./pages/LandingPage";
 import CareersPage from "./pages/CareersPage";
 import JobPage from "./pages/JobPage";
@@ -134,7 +135,8 @@ function Routes() {
     if ((route.name === "login" || route.name === "signup") && session) navigate("/hr");
   }, [route.name, session]);
 
-  if (route.name === "home") return <LandingPage onTryDemo={tryDemo} />;
+  if (route.name === "home") return <LandingPage onTryDemo={tryDemo} demoJobs={demo.jobs} />;
+  if (route.name === "board") return <JobBoardPage demoJobs={demo.jobs} />;
   if (route.name === "signup") return <SignupPage onSignedIn={signedIn} onTryDemo={tryDemo} />;
   if (route.name === "login") return <LoginPage onSignedIn={signedIn} onTryDemo={tryDemo} notice={notice} />;
   if (route.name === "status") return <StatusPage code={route.code} demo={{ applications: demo.applications, jobs: demo.jobs }} />;

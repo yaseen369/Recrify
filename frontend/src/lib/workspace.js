@@ -99,6 +99,12 @@ export function useDemoStore() {
     async deleteSourced(id) {
       setSourced((prev) => prev.filter((c) => c.id !== id));
     },
+    // Back to the sample roles and applicants only; anything added or changed in this browser goes.
+    async resetDemo() {
+      setJobs(SEEDED_JOBS);
+      setApplications(SEEDED_APPLICATIONS);
+      setSourced([]);
+    },
   }), []);
 
   return { jobs, applications, sourced, submitApplication, actions };

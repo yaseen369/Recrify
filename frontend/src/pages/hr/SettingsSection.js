@@ -17,13 +17,25 @@ export default function SettingsSection({ ws, company, session, onSessionChange,
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletePw, setDeletePw] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
 
   if (isDemo) {
     return (
       <div className="panel">
         <h2>{t("This is the demo workspace")}</h2>
         <p className="muted">{t("Its data is kept only in this browser. Create a free company account to get your own careers page, keep your candidates on every device and invite applicants.")}</p>
-        <a className="btn btn-primary" href="#/signup">{t("Create a company account")}</a>
+        <div className="path-actions">
+          <a className="btn btn-primary" href="#/signup">{t("Create a company account")}</a>
+          <button className="btn btn-secondary" onClick={() => setResetOpen(true)}>{t("Reset the demo")}</button>
+        </div>
+        <ConfirmDialog
+          open={resetOpen}
+          title={t("Reset the demo?")}
+          message={t("This brings back the sample roles and applicants and removes anything you added or changed in the demo on this browser.")}
+          confirmLabel={t("Reset the demo")}
+          onCancel={() => setResetOpen(false)}
+          onConfirm={async () => { await ws.actions.resetDemo(); setResetOpen(false); toast.success(t("The demo is back to its sample data.")); }}
+        />
       </div>
     );
   }

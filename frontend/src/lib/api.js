@@ -88,6 +88,7 @@ export const accountApi = {
 };
 
 export const publicApi = {
+  jobs: () => apiRequest("/api/public/jobs"),
   company: (slug) => apiRequest(`/api/public/companies/${encodeURIComponent(slug)}`),
   apply: (slug, jobId, body) => apiRequest(`/api/public/companies/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(jobId)}/applications`, { method: "POST", body }),
   status: (code) => apiRequest(`/api/public/applications/${encodeURIComponent(code)}`),

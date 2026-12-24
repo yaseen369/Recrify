@@ -1,11 +1,105 @@
-// Sample roles show as posted a few days ago (not "just now").
-const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
+// Sample company for the demo careers page and demo workspace.
+// Everything here is made up and generated the same way every time (no AI calls):
+// about 20 roles in English and Arabic and 100+ fictional applicants with example.com addresses.
 
-export const SEEDED_JOBS = [
-  {
-    id: "seed_backend_developer_riyadh",
-    title: "Backend Developer",
-    requirements: `Location: Riyadh, Saudi Arabia
+const DAY = 86400000;
+const daysAgo = (n) => new Date(Date.now() - n * DAY).toISOString();
+
+// Small deterministic random number generator, so the demo looks the same on every visit.
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let x = a;
+    x = Math.imul(x ^ (x >>> 15), x | 1);
+    x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const pick = (r, list) => list[Math.floor(r() * list.length) % list.length];
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
+
+// ---------- roles ----------
+// [id, language, title, location, department, days since posted, status, applicants, skills]
+const ROLE_ROWS = [
+  ["seed_backend_developer_riyadh", "en", "Backend Developer", "Riyadh, Saudi Arabia", "Engineering", 6, "open", 9, ["Python", "REST APIs", "PostgreSQL", "Docker", "Git", "AWS"]],
+  ["seed_civil_engineer_onsite", "en", "Civil Engineer", "Jeddah, Saudi Arabia", "Projects", 12, "open", 7, ["AutoCAD", "Civil 3D", "Site supervision", "Cost estimation", "Primavera P6", "Safety standards"]],
+  ["seed_electronics_engineer", "en", "Electronics Engineer", "Dubai, UAE", "Hardware", 20, "open", 6, ["PCB design", "Altium Designer", "Embedded C", "Microcontrollers", "Hardware testing", "Circuit analysis"]],
+  ["demo_frontend_developer", "en", "Frontend Developer", "Cairo, Egypt (hybrid)", "Engineering", 3, "open", 10, ["React", "TypeScript", "CSS", "Accessibility", "REST APIs", "Unit testing"]],
+  ["demo_data_analyst", "en", "Data Analyst", "Riyadh, Saudi Arabia", "Finance", 9, "open", 8, ["SQL", "Excel", "Power BI", "Python", "Statistics", "Reporting"]],
+  ["demo_accountant_ar", "ar", "محاسب", "الرياض، السعودية", "المالية", 5, "open", 8, ["القيود اليومية", "المطابقات البنكية", "ضريبة القيمة المضافة", "Excel", "نظام محاسبي", "التقارير الشهرية"]],
+  ["demo_sales_rep_ar", "ar", "مندوب مبيعات", "جدة، السعودية", "المبيعات", 8, "open", 9, ["المبيعات الميدانية", "التفاوض", "نظام CRM", "رخصة قيادة", "تحقيق المستهدف", "خدمة العملاء"]],
+  ["demo_customer_support", "en", "Customer Support Agent", "Cairo, Egypt", "Customer Care", 4, "open", 8, ["Arabic and English", "Ticketing systems", "Phone support", "Live chat", "Problem solving", "Patience"]],
+  ["demo_nurse_ar", "ar", "ممرض / ممرضة", "الدمام، السعودية", "الرعاية الصحية", 15, "open", 6, ["ترخيص تمريض", "شهادة BLS", "رعاية المرضى", "توثيق السجلات", "إعطاء الأدوية", "العمل بنظام المناوبات"]],
+  ["demo_teacher_ar", "ar", "معلم رياضيات", "الدوحة، قطر", "التعليم", 18, "open", 5, ["الرياضيات", "تخطيط الدروس", "إدارة الصف", "تقييم الطلاب", "التعليم الإلكتروني", "التواصل مع أولياء الأمور"]],
+  ["demo_marketing", "en", "Digital Marketing Specialist", "Dubai, UAE", "Marketing", 7, "open", 7, ["SEO", "Google Ads", "Social media", "Content writing", "Google Analytics", "Arabic copywriting"]],
+  ["demo_hr_officer", "en", "HR Officer", "Riyadh, Saudi Arabia", "People", 11, "open", 6, ["Recruitment", "Saudi Labor Law", "Payroll", "Onboarding", "HR systems", "Employee relations"]],
+  ["demo_graphic_designer", "en", "Graphic Designer", "Remote", "Marketing", 30, "closed", 7, ["Adobe Illustrator", "Photoshop", "Figma", "Branding", "Arabic typography", "Motion graphics"]],
+  ["demo_pharmacist_ar", "ar", "صيدلي", "القاهرة، مصر", "الصيدلية", 10, "open", 6, ["ترخيص مزاولة المهنة", "صرف الوصفات", "استشارات المرضى", "إدارة المخزون", "معرفة الأدوية", "نظام نقاط البيع"]],
+  ["demo_logistics", "en", "Logistics Coordinator", "Jeddah, Saudi Arabia", "Operations", 14, "open", 6, ["Shipment tracking", "Customs clearance", "ERP systems", "Inventory control", "Excel", "Supplier communication"]],
+  ["demo_mechanical", "en", "Mechanical Engineer", "Abu Dhabi, UAE", "Facilities", 35, "closed", 6, ["HVAC", "SolidWorks", "Maintenance planning", "AutoCAD", "Pumps and compressors", "Safety standards"]],
+  ["demo_receptionist_ar", "ar", "موظف استقبال", "دبي، الإمارات", "الإدارة", 26, "closed", 5, ["استقبال الزوار", "الرد على الهاتف", "جدولة المواعيد", "العربية والإنجليزية", "Microsoft Office", "اللباقة في التعامل"]],
+  ["demo_devops", "en", "DevOps Engineer", "Remote", "Engineering", 2, "open", 7, ["Kubernetes", "Docker", "CI/CD", "Linux", "Terraform", "Monitoring"]],
+  ["demo_project_manager", "en", "Project Manager", "Riyadh, Saudi Arabia", "PMO", 16, "open", 6, ["PMP", "Agile", "Budgeting", "Stakeholder management", "Risk management", "MS Project"]],
+  ["demo_mobile_dev", "en", "Mobile Developer (Flutter)", "Cairo, Egypt", "Engineering", 5, "open", 8, ["Flutter", "Dart", "Firebase", "REST APIs", "App Store publishing", "Git"]],
+];
+
+const EN_SUMMARIES = {
+  Engineering: "build and improve the software our customers use every day",
+  Projects: "plan, design and supervise our construction projects from start to handover",
+  Hardware: "design, build and test the electronic boards in our products",
+  Finance: "turn our data into clear reports that help the team decide faster",
+  "Customer Care": "help our customers by phone, chat and email, quickly and kindly",
+  Marketing: "grow our brand and bring in new customers across our channels",
+  People: "look after recruitment, onboarding and everything our employees need",
+  Operations: "keep our shipments moving on time, from suppliers to customers",
+  Facilities: "keep our buildings' mechanical systems safe and running",
+  PMO: "lead our projects to finish on time, on budget and to a high standard",
+};
+
+function roleBody(lang, title, location, department, skills) {
+  if (lang === "ar") {
+    return `الموقع: ${location}
+القسم: ${department}
+
+نبذة عن الوظيفة:
+نبحث عن ${title} للانضمام إلى فريقنا والمساهمة في تقديم خدمة متميزة لعملائنا.
+
+المهام:
+- تنفيذ المهام اليومية للوظيفة بدقة وفي الوقت المحدد.
+- التعاون مع الزملاء والإدارات الأخرى.
+- رفع التقارير الدورية لمدير القسم.
+
+المتطلبات:
+${skills.map((s) => `- ${s}`).join("\n")}
+
+يفضل:
+- خبرة سابقة في منطقة الخليج.
+- إجادة العربية والإنجليزية.`;
+  }
+  const aim = EN_SUMMARIES[department] || "join our growing team";
+  return `Location: ${location}
+Department: ${department}
+
+Job Summary:
+We're looking for a ${title} to ${aim}.
+
+Responsibilities:
+- Deliver high-quality work in your area and own it from start to finish.
+- Work closely with colleagues across teams.
+- Share progress and raise problems early.
+
+Requirements:
+${skills.map((s) => `- ${s}`).join("\n")}
+
+Preferred:
+- Experience in the Gulf region.
+- Arabic and English.`;
+}
+
+// The first three roles keep their full original descriptions.
+const ORIGINAL_BODIES = {
+  seed_backend_developer_riyadh: `Location: Riyadh, Saudi Arabia
 
 Job Summary:
 We are seeking an experienced Backend Developer to join our software engineering team. The successful candidate will be responsible for developing, maintaining, and optimizing backend services, APIs, and databases that support web and mobile applications.
@@ -37,15 +131,7 @@ Preferred:
 - CI/CD pipelines.
 - GraphQL, WebSockets, or microservices architecture.
 - GCC region experience, preferably Saudi Arabia.`,
-    questionCount: 4,
-    weightResume: 0.6,
-    weightInterview: 0.4,
-    createdAt: daysAgo(3),
-  },
-  {
-    id: "seed_civil_engineer_onsite",
-    title: "Civil Engineer",
-    requirements: `Location: On-site
+  seed_civil_engineer_onsite: `Location: On-site
 
 Job Summary:
 We are seeking a qualified Civil Engineer to plan, design, and oversee construction and maintenance projects for infrastructure such as roads, bridges, buildings, and water supply systems.
@@ -76,15 +162,7 @@ Preferred:
 - MS Project or Primavera.
 - Environmental impact assessments and sustainable design.
 - Public and private sector infrastructure experience.`,
-    questionCount: 4,
-    weightResume: 0.6,
-    weightInterview: 0.4,
-    createdAt: daysAgo(6),
-  },
-  {
-    id: "seed_electronics_engineer",
-    title: "Electronics Engineer",
-    requirements: `Location: Riyadh, Saudi Arabia
+  seed_electronics_engineer: `Location: Riyadh, Saudi Arabia
 Department: Engineering
 Reports To: Engineering Manager
 
@@ -114,250 +192,241 @@ Preferred:
 - Soldering, oscilloscopes, multimeters, and hardware testing tools.
 - EMC compliance and safety regulations.
 - C/C++ or Python for embedded systems.`,
-    questionCount: 4,
-    weightResume: 0.6,
-    weightInterview: 0.4,
-    createdAt: daysAgo(10),
-  },
-];
-
-const jobById = Object.fromEntries(SEEDED_JOBS.map((job) => [job.id, job]));
-
-const interviewBank = {
-  seed_backend_developer_riyadh: [
-    ["Tell me about a backend API you built and how you structured it.", "I built REST APIs using FastAPI and Flask patterns, separating routing, validation, business logic, and database access. I used clear request and response models, tested endpoints with Postman, and kept the API contract documented so frontend developers could integrate without ambiguity."],
-    ["How do you approach database performance tuning?", "I start by checking the query plan and indexes, then look for repeated queries, unnecessary joins, and large payloads. On PostgreSQL or MySQL I would add indexes around high-cardinality lookup fields, avoid selecting unused columns, and measure response time before and after each change."],
-    ["What security practices do you apply in backend development?", "I avoid storing plain-text secrets, validate incoming data, use authentication and authorization checks, and protect sensitive endpoints with least-privilege access. For APIs I also consider rate limiting, proper error messages, secure password hashing, and careful handling of tokens."],
-    ["How would you collaborate with frontend and product teams?", "I would clarify requirements early, agree on API payloads, share sample responses, and keep communication open when constraints change. I also prefer short feedback loops through code reviews, API documentation, and staging tests before release."],
-  ],
-  seed_civil_engineer_onsite: [
-    ["Walk me through how you would plan an infrastructure project from design to delivery.", "I would begin with site information, survey data, regulatory requirements, and stakeholder constraints. Then I would prepare design drawings, review feasibility and safety risks, estimate resources and costs, coordinate with contractors, and track progress through documented inspections."],
-    ["How do you ensure construction work follows safety and regulatory standards?", "I use approved drawings, method statements, safety checklists, and site inspections to compare actual work against standards. I would document non-conformities, coordinate corrections with supervisors, and escalate safety risks before they affect schedule or quality."],
-    ["What tools or documents do you use to manage project execution?", "I rely on drawings, BOQs, progress reports, inspection records, and schedule tools such as MS Project or Primavera when available. For technical design and review, AutoCAD or Civil 3D helps keep drawings consistent and easier to coordinate."],
-    ["Tell me about a time you had to communicate with multiple stakeholders.", "In academic and student leadership settings, I coordinated with faculty, committees, and external representatives. I learned to summarize technical details clearly, keep written records, and align people around deadlines and responsibilities."],
-  ],
-  seed_electronics_engineer: [
-    ["Describe an electronics project where you designed or tested a circuit.", "I worked on a biometric monitoring device that measured heart rate and oxygen saturation using optical sensors. The project required circuit understanding, filtering techniques, and validation of readings before displaying data in a mobile interface."],
-    ["How do you troubleshoot hardware that is not behaving as expected?", "I break the system into blocks, confirm power and grounding first, then test signals stage by stage with available tools. I compare measured values against the schematic, check component orientation, inspect soldering or connections, and isolate whether the issue is hardware, firmware, or integration."],
-    ["What PCB or electronics design tools are you familiar with?", "I am familiar with circuit analysis concepts and design tools such as AutoCAD, and I understand the role of PCB tools like KiCad, Eagle, or Altium for schematics and layouts. I would use design rules and peer review before fabrication."],
-    ["How would you work with software or manufacturing teams?", "I would provide clear specifications, pin maps, test procedures, and known constraints. During integration I would communicate expected electrical behavior, document test results, and work with the team to resolve firmware, enclosure, or production issues."],
-  ],
 };
 
-const candidates = [
-  {
-    id: "ahmed_ali",
-    name: "Ahmed Ali",
-    email: "ahmed.ali@example.com",
-    jobId: "seed_backend_developer_riyadh",
-    resumeScore: 82,
-    interviewScore: 86,
-    finalScore: 84,
-    resume: "Junior Backend Developer - Python. FastAPI, Flask, PostgreSQL, MySQL, Docker, Git, Postman. Backend Developer Intern at TechNova Solutions building RESTful APIs, JWT authentication, role-based access control, and query optimization.",
-    strengths: ["FastAPI and Python backend experience", "PostgreSQL and MySQL exposure", "REST API and JWT authentication practice", "Docker and Git familiarity"],
-    weaknesses: ["Less than 3 years professional experience", "Cloud and Kubernetes experience not shown", "Limited GCC work history"],
-    matched: ["Python", "FastAPI", "REST APIs", "PostgreSQL", "MySQL", "Docker", "Git"],
-    missing: ["AWS", "Kubernetes", "CI/CD", "3 years experience"],
-  },
-  {
-    id: "sara_mohamed",
-    name: "Sara Mohamed",
-    email: "sara.mohamed@example.com",
-    jobId: "seed_backend_developer_riyadh",
-    resumeScore: 74,
-    interviewScore: 78,
-    finalScore: 76,
-    resume: "Junior Backend Developer. Computer Engineering student with Python, Java, Flask, MySQL, Git, CRUD web applications, relational schemas, and a student registration system project.",
-    strengths: ["Python and Flask fundamentals", "MySQL schema design", "Git collaboration", "CRUD application project"],
-    weaknesses: ["No production backend ownership shown", "No Docker or cloud experience listed", "English level is intermediate"],
-    matched: ["Python", "Java", "Flask", "MySQL", "Git", "API development"],
-    missing: ["PostgreSQL", "Docker", "Cloud", "Microservices"],
-  },
-  {
-    id: "yaseen_abdelrhman",
-    name: "Yaseen Abdelrhman",
-    email: "yaseen.abdelrhman@example.com",
-    jobId: "seed_backend_developer_riyadh",
-    resumeScore: 86,
-    interviewScore: 88,
-    finalScore: 87,
-    resume: "Backend Developer. Software Engineering student with Python, Java, C++, SQL databases, RESTful APIs, Git/GitHub, OOP, SDLC, requirements engineering, system design, teamwork, and leadership.",
-    strengths: ["Strong backend development alignment", "Python, Java, and C++", "REST API and SQL database knowledge", "Git and system design awareness"],
-    weaknesses: ["Still completing degree", "Cloud and CI/CD not clearly listed", "Professional employment history is limited"],
-    matched: ["Backend Development", "Python", "Java", "RESTful APIs", "SQL", "Git", "System Design"],
-    missing: ["AWS", "Docker", "Kubernetes", "CI/CD"],
-  },
-  {
-    id: "john_doe",
-    name: "John Doe",
-    email: "john.doe@example.com",
-    jobId: "seed_backend_developer_riyadh",
-    resumeScore: 39,
-    interviewScore: 42,
-    finalScore: 40,
-    resume: "Entry-level candidate with general IT support experience, HTML, CSS, basic Python, MS Office, and no major backend projects listed.",
-    strengths: ["Basic Python exposure", "IT support background", "Documentation habits"],
-    weaknesses: ["No database depth", "No REST API project", "No CS or software engineering degree", "No professional backend experience"],
-    matched: ["Basic Python", "Documentation"],
-    missing: ["REST APIs", "PostgreSQL", "Docker", "Git", "Backend security"],
-  },
-  {
-    id: "omer_abdelrhman",
-    name: "Omer Abdelrhman",
-    email: "omer.abdelrhman@example.com",
-    jobId: "seed_civil_engineer_onsite",
-    resumeScore: 84,
-    interviewScore: 83,
-    finalScore: 84,
-    resume: "Civil Engineering graduate from Near East University. Leadership roles as Sudanese Association Vice President, General Secretary, Foreign Affairs Secretary, and Civil Engineering Department Representative. Strong coordination, reporting, communication, and stakeholder engagement.",
-    strengths: ["Civil Engineering degree", "Civil department representation", "Leadership and stakeholder communication", "Reporting and coordination experience"],
-    weaknesses: ["Professional site engineering experience is limited", "AutoCAD/Civil 3D not explicit in extracted resume", "PE certification not listed"],
-    matched: ["Civil Engineering", "Reports", "Coordination", "Leadership", "Stakeholder communication"],
-    missing: ["AutoCAD", "Civil 3D", "Primavera", "PE license"],
-  },
-  {
-    id: "lina_hassan",
-    name: "Lina Hassan",
-    email: "lina.hassan@example.com",
-    jobId: "seed_civil_engineer_onsite",
-    resumeScore: 42,
-    interviewScore: 46,
-    finalScore: 44,
-    resume: "Statistics graduate and Data Analyst Intern with Excel, SQL, Power BI, regression, reporting, and dashboarding experience.",
-    strengths: ["Analytical reporting", "SQL and data handling", "Dashboard communication"],
-    weaknesses: ["No civil engineering degree", "No construction or site inspection experience", "No AutoCAD or Civil 3D"],
-    matched: ["Reports", "Data analysis", "Communication"],
-    missing: ["Civil Engineering", "Construction methods", "AutoCAD", "Safety standards"],
-  },
-  {
-    id: "emre_can",
-    name: "Emre Can",
-    email: "emre.can@example.com",
-    jobId: "seed_civil_engineer_onsite",
-    resumeScore: 31,
-    interviewScore: 35,
-    finalScore: 33,
-    resume: "Frontend Engineer profile with HTML, CSS, JavaScript, Git, web development internship, and no major civil engineering projects listed.",
-    strengths: ["Basic technical documentation mindset", "Git familiarity", "Some software project exposure"],
-    weaknesses: ["No civil engineering education", "No infrastructure project experience", "No design or drafting tools", "No site supervision background"],
-    matched: ["Documentation", "Teamwork"],
-    missing: ["Civil Engineering", "AutoCAD", "Construction", "Project management"],
-  },
-  {
-    id: "ahmed_zuhair",
-    name: "Ahmed Siddig",
-    email: "ahmed.siddig@example.com",
-    jobId: "seed_electronics_engineer",
-    resumeScore: 83,
-    interviewScore: 82,
-    finalScore: 83,
-    resume: "Final-year Electrical and Electronics Engineering student with power systems, control systems, IoT, solar-powered mobile heart monitoring system, biometric optical sensors, Kalman/IIR/Butterworth filters, React Native interface, circuit analysis, MATLAB, AutoCAD, project management, and leadership.",
-    strengths: ["Electrical and electronics engineering background", "Circuit analysis and IoT project", "Sensor-based biometric monitoring project", "MATLAB and AutoCAD exposure"],
-    weaknesses: ["Internship-level rather than full-time engineering experience", "Specific PCB tools not listed", "Embedded C/C++ not clearly listed"],
-    matched: ["Electronics Engineering", "Circuit Analysis", "Sensors", "IoT", "MATLAB", "AutoCAD", "Testing"],
-    missing: ["Altium", "KiCad", "EMC compliance", "Embedded C/C++"],
-  },
-  {
-    id: "fatima_noor",
-    name: "Fatima Noor",
-    email: "fatima.noor@example.com",
-    jobId: "seed_electronics_engineer",
-    resumeScore: 34,
-    interviewScore: 38,
-    finalScore: 36,
-    resume: "UI/UX designer transitioning into frontend development with Figma, Adobe XD, basic HTML and CSS, and experience designing interfaces and prototypes.",
-    strengths: ["Design documentation", "Prototype thinking", "Cross-functional collaboration with developers"],
-    weaknesses: ["No electronics degree", "No circuit design", "No PCB tools", "No hardware testing experience"],
-    matched: ["Documentation", "Cross-functional collaboration"],
-    missing: ["Electronics Engineering", "PCB layout", "Analog electronics", "Testing tools"],
-  },
-  {
-    id: "omar_khaled",
-    name: "Omar Khaled",
-    email: "omar.khaled@example.com",
-    jobId: "seed_electronics_engineer",
-    resumeScore: 30,
-    interviewScore: 34,
-    finalScore: 32,
-    resume: "Data Analyst Intern profile with Excel, SQL, data cleaning, reporting, and sales report preparation.",
-    strengths: ["Reporting discipline", "Basic SQL and data cleaning", "Attention to organized records"],
-    weaknesses: ["No electronics engineering background", "No circuit or PCB experience", "No hardware testing tools", "No embedded systems"],
-    matched: ["Reports", "Data organization"],
-    missing: ["Circuit design", "PCB layout", "Microcontrollers", "Oscilloscope"],
-  },
+export const SEEDED_JOBS = ROLE_ROWS.map(([id, lang, title, location, department, posted, status, , skills], i) => ({
+  id,
+  title,
+  requirements: ORIGINAL_BODIES[id] || roleBody(lang, title, location, department, skills),
+  questionCount: 4,
+  weightResume: [0.6, 0.5, 0.7, 0.6][i % 4],
+  weightInterview: 1 - [0.6, 0.5, 0.7, 0.6][i % 4],
+  status,
+  createdAt: daysAgo(posted),
+}));
+
+// ---------- applicants ----------
+// [Latin spelling, Arabic spelling]
+const FIRST = [
+  ["Ahmed", "أحمد"], ["Sara", "سارة"], ["Omar", "عمر"], ["Layla", "ليلى"], ["Khalid", "خالد"], ["Mariam", "مريم"],
+  ["Youssef", "يوسف"], ["Nour", "نور"], ["Hassan", "حسن"], ["Aisha", "عائشة"], ["Faisal", "فيصل"], ["Huda", "هدى"],
+  ["Tariq", "طارق"], ["Rania", "رانيا"], ["Ibrahim", "إبراهيم"], ["Salma", "سلمى"], ["Mazen", "مازن"], ["Dina", "دينا"],
+  ["Hamza", "حمزة"], ["Lina", "لينا"], ["Karim", "كريم"], ["Reem", "ريم"], ["Bilal", "بلال"], ["Yasmin", "ياسمين"],
+  ["Ziad", "زياد"], ["Hala", "هالة"], ["Anas", "أنس"], ["Malak", "ملك"], ["Saeed", "سعيد"], ["Amal", "أمل"],
+  ["Majed", "ماجد"], ["Noura", "نورة"], ["Adel", "عادل"], ["Ghada", "غادة"], ["Sami", "سامي"], ["Farah", "فرح"],
+];
+const LAST = [
+  ["Al-Harbi", "الحربي"], ["Mansour", "منصور"], ["Haddad", "حداد"], ["Al-Qahtani", "القحطاني"], ["Saleh", "صالح"],
+  ["Nasser", "ناصر"], ["Khoury", "خوري"], ["Al-Otaibi", "العتيبي"], ["Farouk", "فاروق"], ["Osman", "عثمان"],
+  ["El-Sayed", "السيد"], ["Bakri", "بكري"], ["Hamdan", "حمدان"], ["Zaki", "زكي"], ["Al-Shehri", "الشهري"],
+  ["Rashed", "راشد"], ["Abbas", "عباس"], ["Fadel", "فاضل"], ["Idris", "إدريس"], ["Al-Mutairi", "المطيري"],
+  ["Suleiman", "سليمان"], ["Kamal", "كمال"], ["Taha", "طه"], ["Al-Amin", "الأمين"],
+];
+const EN_COMPANIES = ["Gulf Systems", "Nile Digital", "Desert Rose Trading", "Blue Coast Logistics", "Oasis Health", "Falcon Engineering", "Red Sea Retail", "Crescent Labs"];
+const AR_COMPANIES = ["شركة الخليج للأنظمة", "مؤسسة النيل الرقمية", "مجموعة الواحة الطبية", "شركة الصقر للهندسة", "مؤسسة البحر الأحمر للتجارة", "شركة الهلال"];
+const EN_UNIS = ["King Saud University", "Cairo University", "American University of Sharjah", "Qatar University", "University of Khartoum", "Near East University"];
+const AR_UNIS = ["جامعة الملك سعود", "جامعة القاهرة", "جامعة قطر", "جامعة الخرطوم", "جامعة الملك عبدالعزيز"];
+
+const EN_ANSWERS = {
+  high: [
+    "At {company} I used {skill} to rebuild a process that was slowing the team down. I planned it, tested it with real cases and we cut the time by about 40%.",
+    "In my last role I was responsible for {skill}. One example: a deadline was at risk, so I split the work, fixed the main problem first and we delivered on time.",
+    "I've used {skill} for {years} years. Most recently I led a small project where I set it up from scratch, documented it and trained two colleagues.",
+  ],
+  mid: [
+    "I have some experience with {skill} from a project at {company}, mostly supporting a senior colleague. I would like to take on more of it.",
+    "I used {skill} during my studies and a little at work. I understand the basics and I learn quickly when I have a real task.",
+  ],
+  low: [
+    "I haven't really used {skill}, but I think I could learn it.",
+    "Not sure, I would need to check.",
+    "I know about {skill} in general.",
+  ],
+};
+const AR_ANSWERS = {
+  high: [
+    "في {company} استخدمت {skill} لتحسين عملية كانت تؤخر الفريق. خططت للتغيير واختبرته، وانخفض الوقت المستغرق بنحو 40٪.",
+    "لدي خبرة {years} سنوات في {skill}. مثلاً، عندما تأخر أحد المشاريع قسمت العمل وحللت المشكلة الأساسية أولاً وسلمنا في الموعد.",
+  ],
+  mid: [
+    "عملت على {skill} في مشروع لدى {company} بمساعدة زميل أقدم مني، وأرغب في تطوير خبرتي فيه.",
+    "درست {skill} في الجامعة واستخدمته قليلاً في العمل، وأتعلم بسرعة عند وجود مهمة حقيقية.",
+  ],
+  low: [
+    "لم أستخدم {skill} من قبل، لكن يمكنني تعلمه.",
+    "لست متأكداً، أحتاج إلى التحقق.",
+  ],
+};
+const EN_QUESTIONS = [
+  "Your resume mentions {skill}. Can you walk me through a time you used it at work?",
+  "Tell me about a project where {skill} made a real difference. What was your part?",
+  "How would you handle {skill} in your first month with us?",
+  "Describe a difficult problem you solved recently. What did you do, and what was the result?",
+];
+const AR_QUESTIONS = [
+  "ذكرت في سيرتك الذاتية {skill}. هل يمكنك أن تحدثني عن موقف استخدمته فيه في العمل؟",
+  "حدثني عن مشروع أحدث فيه {skill} فرقاً حقيقياً. ما كان دورك؟",
+  "كيف ستتعامل مع {skill} خلال شهرك الأول معنا؟",
+  "صف مشكلة صعبة حللتها مؤخراً. ماذا فعلت وما النتيجة؟",
+];
+const REASONS = {
+  en: { high: "Specific example with a clear result.", mid: "Relevant, but light on detail and results.", low: "No real example given." },
+  ar: { high: "مثال محدد بنتيجة واضحة.", mid: "إجابة مرتبطة بالسؤال لكنها تفتقر إلى التفاصيل والنتائج.", low: "لم يقدّم مثالاً حقيقياً." },
+};
+const FEEDBACK = {
+  en: { high: "Good answer with a specific example and a measurable result.", mid: "A relevant answer. Adding a concrete example and its outcome would make it stronger.", low: "The answer didn't show direct experience. Try to describe a real situation." },
+  ar: { high: "إجابة جيدة بمثال محدد ونتيجة قابلة للقياس.", mid: "إجابة مرتبطة بالسؤال، وإضافة مثال واقعي ونتيجته ستقويها.", low: "لم تُظهر الإجابة خبرة مباشرة. حاول وصف موقف حقيقي." },
+};
+const NOTES_EN = [
+  "Strong on the technical side. Book a second interview with the team lead.",
+  "Good communication. Check salary expectations before the next step.",
+  "Available to start in a month. Ask for two references.",
+  "Answers were short; worth a quick phone screen before deciding.",
+  "Relocating from Cairo next month.",
+];
+const NOTES_AR = [
+  "قوي في الجانب العملي. حدد مقابلة ثانية مع مدير القسم.",
+  "تواصل ممتاز. تأكد من الراتب المتوقع قبل الخطوة التالية.",
+  "متاح للبدء بعد شهر. اطلب مرجعين.",
 ];
 
-function buildInterviews(candidate) {
-  const bank = interviewBank[candidate.jobId];
-  const isStrong = candidate.interviewScore >= 75;
-  const isMedium = candidate.interviewScore >= 50;
-  return bank.map(([question, answer], index) => ({
-    question,
-    answer: isStrong
-      ? answer
-      : isMedium
-        ? `${answer} I would need support on the deeper specialist parts, but I can explain my related experience and learn the required tools quickly.`
-        : `I have limited direct experience with this area. My closest experience is ${candidate.resume.toLowerCase()}, so I would need training before owning this responsibility independently.`,
-    feedback: isStrong
-      ? "Good answer. The candidate gave a relevant answer with a specific example and demonstrated practical understanding."
-      : isMedium
-        ? "Partially relevant answer. The candidate shows some transferable experience but needs more role-specific depth."
-        : "Weak answer. The candidate did not demonstrate enough direct experience for this responsibility.",
-    score: candidate.interviewScore,
-    reason: isStrong
-      ? "Specific, relevant example with a clear result."
-      : isMedium
-        ? "Relevant but missing role-specific detail."
-        : "Little direct experience shown for this question.",
-  }));
+const fill = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => v[k]);
+const tier = (score) => (score >= 75 ? "high" : score >= 50 ? "mid" : "low");
+
+function makeApplicants() {
+  const r = rng(20261224);
+  const out = [];
+  const used = new Set();
+  ROLE_ROWS.forEach(([jobId, lang, title, , , posted, status, count, skills], roleIdx) => {
+    const ar = lang === "ar";
+    const job = SEEDED_JOBS[roleIdx];
+    const roleApps = [];
+    for (let i = 0; i < count; i += 1) {
+      // A different person for each application.
+      let fi; let li; let key;
+      do {
+        fi = Math.floor(r() * FIRST.length);
+        li = Math.floor(r() * LAST.length);
+        key = `${fi}-${li}`;
+      } while (used.has(key) && used.size < FIRST.length * LAST.length);
+      used.add(key);
+      const [firstEn, firstAr] = FIRST[fi];
+      const [lastEn, lastAr] = LAST[li];
+      const name = ar ? `${firstAr} ${lastAr}` : `${firstEn} ${lastEn}`;
+      const email = `${firstEn}.${lastEn}`.toLowerCase().replace(/[^a-z.]/g, "") + `${(roleIdx * 7 + i) % 90 + 10}@example.com`;
+      const company = pick(r, ar ? AR_COMPANIES : EN_COMPANIES);
+      const quality = clamp(0.25 + r() * 0.65 + (r() - 0.5) * 0.2, 0.05, 0.98);
+      const years = 2 + Math.floor(quality * 8);
+
+      // Requirements check with evidence
+      const requirements = skills.map((skill) => {
+        const x = r();
+        const met = x < quality ? "yes" : x < quality + 0.25 ? "partly" : "no";
+        const evidence = met === "no" ? "" : ar
+          ? (met === "yes" ? `${years} سنوات خبرة في ${skill} لدى ${company}.` : `استخدام محدود لـ ${skill} في مشروع جامعي.`)
+          : (met === "yes" ? `${years} years using ${skill} at ${company}.` : `Some ${skill} in a university project.`);
+        return { requirement: skill, met, evidence };
+      });
+      const metPts = requirements.reduce((s, q) => s + (q.met === "yes" ? 1 : q.met === "partly" ? 0.5 : 0), 0);
+      const resumeScore = clamp(Math.round((metPts / skills.length) * 100 + (r() - 0.5) * 10), 5, 98);
+
+      // Interview
+      const answers = [];
+      const qBank = ar ? AR_QUESTIONS : EN_QUESTIONS;
+      for (let q = 0; q < job.questionCount; q += 1) {
+        const skill = skills[(i + q) % skills.length];
+        const s = clamp(Math.round(quality * 100 + (r() - 0.5) * 36), 0, 96);
+        const t = tier(s);
+        const bank = (ar ? AR_ANSWERS : EN_ANSWERS)[t];
+        answers.push({
+          question: fill(qBank[q % qBank.length], { skill }),
+          answer: fill(pick(r, bank), { skill, company, years }),
+          feedback: FEEDBACK[lang][t],
+          score: s,
+          reason: REASONS[lang][t],
+        });
+      }
+      const interviewScore = Math.round(answers.reduce((sum, a) => sum + a.score, 0) / answers.length);
+      const finalScore = Math.round(resumeScore * job.weightResume + interviewScore * (1 - job.weightResume));
+
+      const strengths = requirements.filter((q) => q.met === "yes").slice(0, 4).map((q) => (ar ? `خبرة واضحة في ${q.requirement}` : `Clear ${q.requirement} experience`));
+      const weaknesses = requirements.filter((q) => q.met !== "yes").slice(0, 3).map((q) => (ar ? `لا يظهر دليل كافٍ على ${q.requirement}` : `Little evidence of ${q.requirement}`));
+      const metCount = requirements.filter((q) => q.met === "yes").length;
+      const summary = ar
+        ? `يستوفي ${metCount} من ${skills.length} متطلبات رئيسية، مع خبرة ${years} سنوات لدى ${company}.`
+        : `Meets ${metCount} of ${skills.length} key requirements, with ${years} years of experience at ${company}.`;
+      const resume = ar
+        ? `${name}\n${title} | ${company}\n\nالخبرة:\n${requirements.filter((q) => q.evidence).map((q) => `- ${q.evidence}`).join("\n")}\n\nالتعليم:\n- بكالوريوس، ${pick(r, AR_UNIS)}\n\nاللغات: العربية، الإنجليزية`
+        : `${name}\n${title} | ${company}\n\nExperience:\n${requirements.filter((q) => q.evidence).map((q) => `- ${q.evidence}`).join("\n")}\n\nEducation:\n- Bachelor's degree, ${pick(r, EN_UNIS)}\n\nLanguages: Arabic, English`;
+      const interviewSummary = ar
+        ? `## الأداء العام\n${tier(interviewScore) === "high" ? "إجابات محددة ومرتبطة بالوظيفة." : tier(interviewScore) === "mid" ? "إجابات مرتبطة بالوظيفة لكنها تحتاج إلى تفاصيل أكثر." : "إجابات قصيرة دون أمثلة حقيقية."}\n## التوصية\n${finalScore >= 70 ? "يستحق مقابلة ثانية." : finalScore >= 50 ? "مقابلة هاتفية قصيرة قبل اتخاذ القرار." : "لا يبدو مناسباً لهذه الوظيفة حالياً."}`
+        : `## Overall performance\n${tier(interviewScore) === "high" ? "Specific, relevant answers with real examples." : tier(interviewScore) === "mid" ? "Relevant answers that needed more detail." : "Short answers without real examples."}\n## Recommendation\n${finalScore >= 70 ? "Worth a second interview." : finalScore >= 50 ? "A short phone screen before deciding." : "Not a fit for this role right now."}`;
+
+      const applied = clamp(posted - 1 - Math.floor(r() * Math.max(1, posted - 1)), 0, posted);
+      const createdAt = new Date(Date.now() - applied * DAY - Math.floor(r() * 10) * 3600000).toISOString();
+      roleApps.push({
+        id: `demo_app_${jobId}_${i + 1}`,
+        jobId,
+        jobTitle: title,
+        candidateName: name,
+        candidateEmail: email,
+        candidatePhone: "",
+        language: ar ? "ar-SA" : "en-US",
+        resumeScore,
+        interviewScore,
+        finalScore,
+        status: "new",
+        notes: "",
+        ats: {
+          match_score: resumeScore,
+          summary,
+          qualification_assessment: summary,
+          strengths,
+          weaknesses,
+          requirements,
+          keywords_matched: requirements.filter((q) => q.met === "yes").map((q) => q.requirement),
+          keywords_missing: requirements.filter((q) => q.met === "no").map((q) => q.requirement),
+        },
+        interviewSummary,
+        interviews: answers,
+        resumeExtracted: resume,
+        startedAt: createdAt,
+        completedAt: createdAt,
+        createdAt,
+        _status: status,
+      });
+    }
+    // Decisions: the best are shortlisted (one hired on closed roles), the weakest are turned down.
+    const ranked = [...roleApps].sort((a, b) => b.finalScore - a.finalScore);
+    ranked.forEach((a, idx) => {
+      const closed = a._status === "closed";
+      if (closed && idx === 0) a.status = "hired";
+      else if (idx < 2 && a.finalScore >= 65) a.status = "shortlisted";
+      else if (a.finalScore < 40 || (closed && idx >= 2)) a.status = "rejected";
+      if (a.status === "shortlisted" || a.status === "hired") {
+        a.notes = a.language === "ar-SA" ? pick(r, NOTES_AR) : pick(r, NOTES_EN);
+      }
+      delete a._status;
+    });
+    out.push(...roleApps);
+  });
+  return out;
 }
 
-// A short line from the resume that mentions the skill, used as evidence in the sample data.
-function evidenceFor(resume, keyword) {
-  const lines = String(resume || "").split(/\n|\.\s/).map((l) => l.trim()).filter(Boolean);
-  const hit = lines.find((l) => l.toLowerCase().includes(String(keyword).toLowerCase()));
-  return hit ? (hit.length > 160 ? `${hit.slice(0, 157)}…` : hit) : "";
-}
+export const SEEDED_APPLICATIONS = makeApplicants();
 
-export const SEEDED_APPLICATIONS = candidates.map((candidate, index) => {
-  const job = jobById[candidate.jobId];
-  const interviews = buildInterviews(candidate);
-  return {
-    id: `seed_app_${candidate.id}_${job.id}`,
-    jobId: candidate.jobId,
-    jobTitle: job.title,
-    candidateName: candidate.name,
-    candidateEmail: candidate.email,
-    resumeScore: candidate.resumeScore,
-    interviewScore: candidate.interviewScore,
-    finalScore: candidate.finalScore,
-    candidatePhone: "",
-    status: candidate.finalScore >= 80 ? "shortlisted" : "new",
-    notes: "",
-    ats: {
-      match_score: candidate.resumeScore,
-      summary: `${candidate.name} meets ${candidate.matched.length} of the ${candidate.matched.length + candidate.missing.length} key skills checked for this role.`,
-      requirements: [
-        ...candidate.matched.slice(0, 4).map((k) => ({ requirement: k, met: "yes", evidence: evidenceFor(candidate.resume, k) })),
-        ...candidate.missing.slice(0, 3).map((k) => ({ requirement: k, met: "no", evidence: "" })),
-      ],
-      qualification_assessment: `${candidate.name} has a ${candidate.resumeScore >= 75 ? "strong" : candidate.resumeScore >= 50 ? "partial" : "low"} match for the ${job.title} role based on the supplied CV.`,
-      strengths: candidate.strengths,
-      weaknesses: candidate.weaknesses,
-      keywords_matched: candidate.matched,
-      keywords_missing: candidate.missing,
-    },
-    interviewSummary: `${candidate.name} completed the ${job.title} interview. Resume score: ${candidate.resumeScore}/100, interview score: ${candidate.interviewScore}/100, final score: ${candidate.finalScore}/100. ${candidate.interviewScore >= 75 ? "The answers were specific and aligned with the role." : candidate.interviewScore >= 50 ? "The answers showed some transferable knowledge but gaps remain." : "The answers showed limited direct alignment with the role."}`,
-    interviews,
-    resumeExtracted: candidate.resume,
-    startedAt: new Date(Date.now() - (index + 2) * 86400000).toISOString(),
-    completedAt: new Date(Date.now() - (index + 2) * 86400000 + 1800000).toISOString(),
-    createdAt: new Date(Date.now() - (index + 2) * 86400000 + 1810000).toISOString(),
-  };
-});
-
-// Sample records that were removed from earlier versions; dropped from browsers that still have them.
+// Sample records from earlier versions; removed from browsers that still have them.
 export const RETIRED_SEED_APP_IDS = [
+  ["ahmed_ali", "seed_backend_developer_riyadh"],
+  ["sara_mohamed", "seed_backend_developer_riyadh"],
+  ["yaseen_abdelrhman", "seed_backend_developer_riyadh"],
+  ["john_doe", "seed_backend_developer_riyadh"],
+  ["omer_abdelrhman", "seed_civil_engineer_onsite"],
+  ["lina_hassan", "seed_civil_engineer_onsite"],
+  ["emre_can", "seed_civil_engineer_onsite"],
+  ["ahmed_zuhair", "seed_electronics_engineer"],
+  ["fatima_noor", "seed_electronics_engineer"],
+  ["omar_khaled", "seed_electronics_engineer"],
   ["test2_yaseen_backend", "seed_backend_developer_riyadh"],
   ["test2_ahmed_ali_backend", "seed_backend_developer_riyadh"],
   ["test2_sara_backend", "seed_backend_developer_riyadh"],

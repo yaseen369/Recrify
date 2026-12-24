@@ -17,7 +17,7 @@ export default function WelcomePage({ ws, company }) {
   return (
     <div className="welcome-shell">
       <header className="welcome-top">
-        <Logo onClick={() => navigate("/hr")} />
+        <Logo />
         <LanguageSwitch compact />
       </header>
       <div className="container narrow section">

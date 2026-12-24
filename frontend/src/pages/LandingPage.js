@@ -1,11 +1,22 @@
-import React from "react";
+import React, { useState } from "react";
 import {
-  FiArrowRight, FiCheckCircle, FiGlobe, FiLink, FiMessageCircle, FiShield, FiSliders, FiUsers,
+  FiArrowRight, FiBriefcase, FiCheckCircle, FiGlobe, FiLink, FiMessageCircle, FiSearch, FiShield, FiSliders, FiUsers,
 } from "react-icons/fi";
 import { PublicLayout } from "../components/SiteLayout";
+import { Spinner } from "../components/ui";
+import { navigate } from "../lib/router";
 import { t } from "../lib/i18n";
+import { RoleCard, usePublicRoles } from "./JobBoardPage";
 
-export default function LandingPage({ onTryDemo }) {
+// The main page serves both people looking for work and companies that are hiring.
+export default function LandingPage({ onTryDemo, demoJobs }) {
+  const { roles, loading } = usePublicRoles(demoJobs);
+  const [query, setQuery] = useState("");
+  const search = (e) => {
+    e.preventDefault();
+    const q = query.trim();
+    navigate(q ? `/jobs?q=${encodeURIComponent(q)}` : "/jobs");
+  };
   const features = [
     { icon: <FiGlobe />, title: t("Arabic and English"), text: t("Candidates apply and interview in Arabic or English, with Arabic or English resumes. Your team works in either language.") },
     { icon: <FiMessageCircle />, title: t("A first interview for every applicant"), text: t("Each candidate answers a short interview about their own resume, by typing or speaking, at a time that suits them.") },
@@ -18,18 +29,48 @@ export default function LandingPage({ onTryDemo }) {
     <PublicLayout>
       <section className="hero landing-hero">
         <div className="container">
-          <span className="eyebrow">{t("Hiring for small and growing companies")}</span>
-          <h1>{t("Hire the right people faster, in Arabic and English")}</h1>
-          <p className="hero-lead">{t("Recrify reads every resume, interviews every applicant and ranks them with clear reasons, so your team spends its time on the best candidates.")}</p>
-          <div className="hero-actions">
-            <a className="btn btn-primary btn-lg" href="#/signup">{t("Create your free company account")} <FiArrowRight className="flip-rtl" /></a>
-            <button className="btn btn-secondary btn-lg" onClick={onTryDemo}>{t("Try the demo workspace")}</button>
+          <h1>{t("Jobs and hiring, in Arabic and English")}</h1>
+          <p className="hero-lead">{t("Find a job and apply in minutes, or hire the right people faster.")}</p>
+          <div className="path-grid">
+            <div className="path-card">
+              <span className="how-icon"><FiSearch /></span>
+              <h2>{t("Looking for a job?")}</h2>
+              <p className="muted">{t("Browse open roles and apply with your resume and a short interview. No account needed.")}</p>
+              <form className="search-input path-search" role="search" onSubmit={search}>
+                <FiSearch aria-hidden="true" />
+                <input type="search" placeholder={t("Job title, skill or company")} aria-label={t("Search jobs")} value={query} onChange={(e) => setQuery(e.target.value)} />
+              </form>
+              <div className="path-actions">
+                <a className="btn btn-primary" href="#/jobs">{t("Browse open roles")} <FiArrowRight className="flip-rtl" /></a>
+                <a className="btn btn-ghost" href="#/status">{t("Check an application")}</a>
+              </div>
+            </div>
+            <div className="path-card">
+              <span className="how-icon"><FiBriefcase /></span>
+              <h2>{t("Hiring?")}</h2>
+              <p className="muted">{t("Post a job for free. Recrify reads every resume, interviews every applicant and ranks them with clear reasons.")}</p>
+              <div className="path-actions">
+                <a className="btn btn-primary" href="#/signup">{t("Post a job")} <FiArrowRight className="flip-rtl" /></a>
+                <button className="btn btn-secondary" onClick={onTryDemo}>{t("Try the demo workspace")}</button>
+              </div>
+              <p className="muted small">{t("No card needed. You can post your first role in about two minutes.")}</p>
+            </div>
           </div>
-          <p className="muted small">{t("No card needed. You can post your first role in about two minutes.")}</p>
         </div>
       </section>
 
       <section className="container section">
+        <div className="section-head">
+          <h2>{t("Latest open roles")}</h2>
+          {loading ? <Spinner size={16} label={t("Loading more roles…")} /> : <a className="link" href="#/jobs">{t("See all {n} roles", { n: roles.length })} <FiArrowRight className="flip-rtl" /></a>}
+        </div>
+        <div className="job-grid">
+          {roles.slice(0, 6).map((job) => <RoleCard key={`${job.company.slug}:${job.id}`} job={job} />)}
+        </div>
+      </section>
+
+      <section className="container section">
+        <h2>{t("For companies")}</h2>
         <div className="feature-grid">
           {features.map((f) => (
             <div key={f.title} className="feature">
@@ -42,7 +83,7 @@ export default function LandingPage({ onTryDemo }) {
       </section>
 
       <section className="container section how-it-works">
-        <h2>{t("How it works")}</h2>
+        <h2>{t("How hiring works")}</h2>
         <div className="how-grid">
           <div className="how-step">
             <span className="how-icon"><FiCheckCircle /></span>

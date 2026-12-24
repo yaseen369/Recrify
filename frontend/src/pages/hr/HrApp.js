@@ -61,7 +61,7 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
     <div className={`hr-shell ${menuOpen ? "menu-open" : ""}`}>
       <aside className="hr-sidebar" aria-label={t("Hiring workspace")}>
         <div className="hr-sidebar-top">
-          <Logo onClick={() => go("overview")} subtitle={t("Hiring")} />
+          <Logo subtitle={t("Hiring")} />
           <button className="icon-btn hr-menu-close" aria-label={t("Close menu")} onClick={() => setMenuOpen(false)}><FiX /></button>
         </div>
         <nav className="hr-nav">

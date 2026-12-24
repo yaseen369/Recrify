@@ -703,3 +703,21 @@ button.chip:hover { background: var(--primary-100); }
   .decision-bar .btn { flex: 1 1 auto; }
   .share-panel { align-items: stretch; }
 }
+
+/* Main page: one path for job seekers, one for companies */
+.path-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; margin-top: 28px; }
+.path-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow-sm, none); }
+.path-card h2 { margin: 4px 0 0; font-size: 1.35rem; }
+.path-card p { margin: 0; }
+.path-search { flex: 0 0 auto; margin-top: 4px; }
+.path-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; padding-top: 6px; }
+.board-filters { max-width: 980px; flex-wrap: wrap; }
+.board-filters .search-input { min-width: 260px; }
+.board-filters .input { width: 200px; }
+.cta-card { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px 24px; }
+.cta-card h2 { margin: 0 0 4px; }
+.cta-card p { margin: 0; }
+@media (max-width: 760px) {
+  .path-grid { grid-template-columns: 1fr; }
+  .board-filters .input { width: 100%; }
+}

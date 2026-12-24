@@ -1,12 +1,13 @@
 // Hash routes keep the site working on any static host without server rewrites.
-//   #/                         home page for companies
+//   #/                         main page: job seekers and companies
+//   #/jobs                     every open role on Recrify (the job board)
 //   #/c/:slug                  a company's careers page (slug "demo" is the sample company)
 //   #/c/:slug/jobs/:id         one role
 //   #/c/:slug/jobs/:id/apply   the application
 //   #/status/:code             a candidate checks where their application stands
 //   #/signup, #/login          company accounts
 //   #/hr/:section/:jobId       the hiring workspace
-//   #/jobs/...                 older links to the sample company, still supported
+//   #/jobs/:id/...             older links to the sample company, still supported
 export function parseRoute(hash) {
   const path = String(hash || "").replace(/^#/, "").split("?")[0].replace(/\/+$/, "") || "/";
   const parts = path.split("/").filter(Boolean).map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
@@ -20,7 +21,8 @@ export function parseRoute(hash) {
   }
   if (a === "jobs" && b && c === "apply") return { name: "apply", slug: "demo", jobId: b };
   if (a === "jobs" && b) return { name: "job", slug: "demo", jobId: b };
-  if (a === "jobs" || a === "careers") return { name: "careers", slug: "demo" };
+  if (a === "jobs" || a === "find-jobs") return { name: "board" };
+  if (a === "careers") return { name: "careers", slug: "demo" };
   if (a === "status") return { name: "status", code: b || "" };
   if (a === "signup") return { name: "signup" };
   if (a === "login") return { name: "login" };

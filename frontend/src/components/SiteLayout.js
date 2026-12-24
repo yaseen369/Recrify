@@ -1,7 +1,7 @@
 import React from "react";
 import { FiGlobe, FiLock } from "react-icons/fi";
 import { Logo } from "./ui";
-import { navigate } from "../lib/router";
+import { readSession } from "../lib/workspace";
 import { t, useI18n } from "../lib/i18n";
 
 export function LanguageSwitch({ compact = false }) {
@@ -33,19 +33,26 @@ function CompanyMark({ company, href }) {
 // variant: "product" (Recrify's own pages) or "careers" (a company's careers site)
 export function SiteHeader({ minimal = false, children, company, variant = "product" }) {
   const careersHome = company ? `#/c/${encodeURIComponent(company.slug)}` : "#/c/demo";
+  // The sample company is part of Recrify itself, so its name goes back to Recrify's main page.
+  // A real company's name keeps its candidates on that company's own careers page.
+  const markHref = company?.slug === "demo" ? "#/" : careersHome;
+  const signedIn = variant === "product" && !minimal ? readSession() : null;
   return (
     <header className="site-header">
       <div className="container site-header-inner">
         {variant === "careers" && company
-          ? <CompanyMark company={company} href={careersHome} />
-          : <Logo onClick={() => navigate("/")} />}
+          ? <CompanyMark company={company} href={markHref} />
+          : <Logo />}
         <nav className="site-nav" aria-label={t("Main")}>
           {children}
           {!minimal && variant === "careers" && <a href={careersHome} className="nav-link hide-mobile">{t("Open roles")}</a>}
           {!minimal && variant === "product" && (
             <>
-              <a href="#/c/demo" className="nav-link hide-mobile">{t("See a demo")}</a>
-              <a href="#/login" className="btn btn-ghost btn-sm"><FiLock /> {t("Sign in")}</a>
+              <a href="#/jobs" className="nav-link">{t("Find a job")}</a>
+              <a href="#/signup" className="nav-link hide-mobile">{t("Post a job")}</a>
+              {signedIn
+                ? <a href="#/hr" className="btn btn-ghost btn-sm">{t("Open workspace")}</a>
+                : <a href="#/login" className="btn btn-ghost btn-sm"><FiLock /> {t("Sign in")}</a>}
             </>
           )}
           <LanguageSwitch compact={minimal} />

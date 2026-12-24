@@ -194,6 +194,10 @@ function installFetch() {
       server.company = { ...server.company, ...body };
       return jsonResponse({ company: server.company });
     }
+    if (u === "/api/public/jobs") {
+      if (server.boardMode === "down") throw new TypeError("Failed to fetch");
+      return jsonResponse({ jobs: [{ ...SERVER_JOB, company: { name: "Nile Tech", slug: "nile-tech" } }] });
+    }
     if (u === "/api/public/companies/nile-tech") return jsonResponse({ company: { ...COMPANY, about: "We build software in Cairo." }, jobs: [SERVER_JOB] });
     if (u.startsWith("/api/public/companies/") && method === "GET") return jsonResponse({ detail: "This careers page doesn't exist." }, 404);
     if (u === "/api/public/companies/nile-tech/jobs/job_1/applications") {
@@ -272,7 +276,9 @@ describe("helpers", () => {
     expect(parseRoute("#/c/acme/jobs/j1/apply")).toEqual({ name: "apply", slug: "acme", jobId: "j1" });
     expect(parseRoute("#/jobs/abc")).toEqual({ name: "job", slug: "demo", jobId: "abc" });
     expect(parseRoute("#/jobs/abc/apply")).toEqual({ name: "apply", slug: "demo", jobId: "abc" });
-    expect(parseRoute("#/jobs")).toEqual({ name: "careers", slug: "demo" });
+    expect(parseRoute("#/jobs")).toEqual({ name: "board" });
+    expect(parseRoute("#/jobs?q=nurse")).toEqual({ name: "board" });
+    expect(parseRoute("#/careers")).toEqual({ name: "careers", slug: "demo" });
     expect(parseRoute("#/status/abc123")).toEqual({ name: "status", code: "abc123" });
     expect(parseRoute("#/hr/login")).toEqual({ name: "login" });
     expect(parseRoute("#/hr/welcome")).toEqual({ name: "welcome" });
@@ -292,8 +298,28 @@ describe("helpers", () => {
 
   test("sample roles show as posted days ago, not 'just now'", () => {
     for (const j of SEEDED_JOBS) {
-      expect(timeAgo(j.createdAt)).toMatch(/days? ago/);
+      expect(timeAgo(j.createdAt)).not.toMatch(/just now|minute|hour/);
       expect(Date.now() - new Date(j.createdAt).getTime()).toBeGreaterThan(2 * 86400000);
+    }
+  });
+
+  test("sample data: many roles and applicants, made up, generated the same way every time", () => {
+    expect(SEEDED_JOBS.length).toBeGreaterThanOrEqual(15);
+    expect(SEEDED_APPLICATIONS.length).toBeGreaterThanOrEqual(100);
+    expect(SEEDED_JOBS.some((j) => /[\u0600-\u06ff]/.test(j.title))).toBe(true);
+    expect(SEEDED_JOBS.some((j) => j.status === "closed")).toBe(true);
+    expect(new Set(SEEDED_APPLICATIONS.map((a) => a.id)).size).toBe(SEEDED_APPLICATIONS.length);
+    expect(new Set(SEEDED_APPLICATIONS.map((a) => a.candidateEmail)).size).toBe(SEEDED_APPLICATIONS.length);
+    for (const s of ["new", "shortlisted", "rejected", "hired"]) expect(SEEDED_APPLICATIONS.some((a) => a.status === s)).toBe(true);
+    const finals = SEEDED_APPLICATIONS.map((a) => a.finalScore);
+    expect(Math.min(...finals)).toBeLessThan(40);
+    expect(Math.max(...finals)).toBeGreaterThan(85);
+    expect(SEEDED_APPLICATIONS.some((a) => /yaseen|yassin|test/i.test(`${a.candidateName} ${a.candidateEmail}`))).toBe(false);
+    const jobsById = Object.fromEntries(SEEDED_JOBS.map((j) => [j.id, j]));
+    for (const a of SEEDED_APPLICATIONS) {
+      expect(jobsById[a.jobId]).toBeTruthy();
+      expect(Date.parse(a.createdAt)).toBeGreaterThanOrEqual(Date.parse(jobsById[a.jobId].createdAt));
+      expect(a.interviewScore).toBe(Math.round(a.interviews.reduce((n, q) => n + q.score, 0) / a.interviews.length));
     }
   });
 
@@ -375,16 +401,96 @@ describe("helpers", () => {
 describe("home page and language", () => {
   test("switching to Arabic flips the page right to left and is remembered", async () => {
     const { unmount } = render(<App />);
-    expect(screen.getByRole("heading", { level: 1, name: /hire the right people faster/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: /jobs and hiring/i })).toBeInTheDocument();
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
     fireEvent.click(screen.getByRole("button", { name: /التبديل إلى العربية/ }));
     expect(document.documentElement.dir).toBe("rtl");
     expect(document.documentElement.lang).toBe("ar");
-    expect(screen.getByRole("heading", { level: 1, name: "وظّف الأشخاص المناسبين بسرعة، بالعربية والإنجليزية" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "وظائف وتوظيف، بالعربية والإنجليزية" })).toBeInTheDocument();
     unmount();
     render(<App />);
-    expect(screen.getByRole("heading", { level: 1, name: /وظّف الأشخاص/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: /وظائف وتوظيف/ })).toBeInTheDocument();
+    await screen.findByRole("link", { name: /عرض كل الوظائف/ });
     fireEvent.click(screen.getByRole("button", { name: /switch to english/i }));
     expect(document.documentElement.dir).toBe("ltr");
+  });
+});
+
+describe("main page and job board for job seekers", () => {
+  test("the main page has a path for job seekers and one for companies, with the latest roles", async () => {
+    render(<App />);
+    expect(screen.getByRole("heading", { name: /looking for a job/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /^hiring\?/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /post a job/i })[0]).toHaveAttribute("href", "#/signup");
+    expect(screen.getAllByRole("link", { name: /find a job/i })[0]).toHaveAttribute("href", "#/jobs");
+    // a real company's role comes first, then sample roles, marked as samples
+    const latest = await screen.findByRole("link", { name: /backend engineer/i });
+    expect(latest).toHaveAttribute("href", "#/c/nile-tech/jobs/job_1");
+    expect(screen.getAllByText("Sample").length).toBeGreaterThan(0);
+    expect(screen.getByRole("link", { name: /see all \d+ roles/i })).toHaveAttribute("href", "#/jobs");
+    // searching from the main page opens the board with the search filled in
+    fireEvent.change(screen.getByPlaceholderText(/job title, skill or company/i), { target: { value: "nurse" } });
+    await act(async () => { fireEvent.submit(screen.getByPlaceholderText(/job title, skill or company/i).closest("form")); });
+    expect(window.location.hash).toBe("#/jobs?q=nurse");
+  });
+
+  test("the job board lists every company's open roles, with search and filters", async () => {
+    window.location.hash = "#/jobs";
+    render(<App />);
+    expect(screen.getByRole("heading", { level: 1, name: /find your next job/i })).toBeInTheDocument();
+    await screen.findByRole("link", { name: /backend engineer/i });
+    const openSamples = SEEDED_JOBS.filter((j) => j.status !== "closed");
+    expect(screen.getByText(`${openSamples.length + 1} open`)).toBeInTheDocument();
+    // closed roles never show
+    const closed = SEEDED_JOBS.find((j) => j.status === "closed");
+    expect(screen.queryByRole("heading", { name: closed.title })).not.toBeInTheDocument();
+    // company filter
+    fireEvent.change(screen.getByLabelText(/filter by company/i), { target: { value: "Nile Tech" } });
+    expect(screen.getByText("1 open")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/filter by company/i), { target: { value: "all" } });
+    // language filter
+    fireEvent.change(screen.getByLabelText(/filter by language/i), { target: { value: "ar" } });
+    const arabic = openSamples.filter((j) => /[\u0600-\u06ff]/.test(j.title));
+    expect(screen.getByText(`${arabic.length} open`)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/filter by language/i), { target: { value: "all" } });
+    // search covers title, skills and company
+    fireEvent.change(screen.getByLabelText(/search jobs/i), { target: { value: "pcb" } });
+    expect(screen.getByText("1 open")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /electronics engineer/i })).toHaveAttribute("href", "#/c/demo/jobs/seed_electronics_engineer");
+    fireEvent.change(screen.getByLabelText(/search jobs/i), { target: { value: "zzzz" } });
+    expect(screen.getByText(/no roles match your search/i)).toBeInTheDocument();
+  });
+
+  test("the board opens with a search from the link, and sample roles still show when the server is down", async () => {
+    server.boardMode = "down";
+    window.location.hash = "#/jobs?q=flutter";
+    render(<App />);
+    expect(await screen.findByText(/couldn't be loaded just now/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/search jobs/i)).toHaveValue("flutter");
+    expect(screen.getByText("1 open")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /mobile developer/i })).toBeInTheDocument();
+  });
+
+  test("Recrify at the top left goes back to the main page", async () => {
+    window.location.hash = "#/jobs";
+    render(<App />);
+    expect(screen.getAllByRole("link", { name: /recrify home/i })[0]).toHaveAttribute("href", "#/");
+    // the sample company's name is part of Recrify, so it goes home too
+    await go("#/c/demo");
+    expect(screen.getByRole("link", { name: /recrify demo company/i })).toHaveAttribute("href", "#/");
+    // a real company's name stays on its own careers page
+    await go("#/c/nile-tech");
+    expect(await screen.findByRole("link", { name: /nile tech careers/i })).toHaveAttribute("href", "#/c/nile-tech");
+    // inside the hiring workspace and on sign-in pages too
+    await go("#/login");
+    expect(screen.getByRole("link", { name: /recrify home/i })).toHaveAttribute("href", "#/");
+    fireEvent.click(screen.getByRole("button", { name: /explore the demo workspace/i }));
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    expect(screen.getByRole("link", { name: /recrify home/i })).toHaveAttribute("href", "#/");
+    // back on the main page, a signed-in recruiter sees a way back to the workspace
+    await go("#/");
+    expect(screen.getByRole("link", { name: /open workspace/i })).toHaveAttribute("href", "#/hr");
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
   });
 });
 
@@ -393,7 +499,10 @@ describe("sample company careers site (no account)", () => {
   test("lists roles, searches, and old links still open roles", async () => {
     window.location.hash = "#/c/demo";
     render(<App />);
-    for (const j of SEEDED_JOBS) expect(screen.getByRole("heading", { name: j.title })).toBeInTheDocument();
+    for (const j of SEEDED_JOBS) {
+      if (j.status === "closed") expect(screen.queryByRole("heading", { name: j.title })).not.toBeInTheDocument();
+      else expect(screen.getByRole("heading", { name: j.title })).toBeInTheDocument();
+    }
     expect(screen.queryByText(/just now/)).not.toBeInTheDocument();
     expect(screen.getByText(/this is a sample careers page/i)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/search jobs/i), { target: { value: "pcb" } });
@@ -678,17 +787,27 @@ describe("demo workspace (no account)", () => {
     await go("#/hr/candidates/seed_backend_developer_riyadh");
     const rows = screen.getAllByRole("row");
     expect(rows.length).toBeGreaterThan(2);
+    // the top candidate is first; turning them down is saved in this browser
+    const top = SEEDED_APPLICATIONS.filter((a) => a.jobId === "seed_backend_developer_riyadh").sort((a, b) => b.finalScore - a.finalScore)[0];
+    expect(rows[1]).toHaveTextContent(top.candidateName);
     fireEvent.click(rows[1]);
     const drawer = screen.getByRole("dialog", { name: /candidate/i });
     expect(within(drawer).getByRole("heading", { name: "Requirements" })).toBeInTheDocument();
     await act(async () => { fireEvent.click(within(drawer).getByRole("button", { name: /not moving forward/i })); });
     const saved = JSON.parse(localStorage.getItem("ai_hiring_applications_v2"));
-    expect(saved.some((a) => a.status === "rejected")).toBe(true);
+    expect(saved.find((a) => a.id === top.id).status).toBe("rejected");
     // settings explain the demo
     await go("#/hr/settings");
     expect(screen.getByRole("heading", { name: /this is the demo workspace/i })).toBeInTheDocument();
+    // a recruiter's own test entries can be cleared, leaving only the sample data
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^reset the demo$/i })); });
+    await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^reset the demo$/i })); });
+    const reset = JSON.parse(localStorage.getItem("ai_hiring_applications_v2"));
+    expect(reset.length).toBe(SEEDED_APPLICATIONS.length);
+    expect(reset.find((a) => a.id === top.id).status).toBe(top.status);
     // leave demo
     fireEvent.click(screen.getByRole("button", { name: /leave demo/i }));
     await waitFor(() => expect(window.location.hash).toBe("#/"));
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
   });
 });

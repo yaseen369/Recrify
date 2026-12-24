@@ -3,9 +3,10 @@ import { FiCheck, FiCopy, FiX } from "react-icons/fi";
 import { scoreTier } from "../lib/jobs";
 import { t } from "../lib/i18n";
 
-export function Logo({ onClick, subtitle }) {
+// "Recrify" at the top left always goes back to the main page.
+export function Logo({ subtitle }) {
   return (
-    <button type="button" className="logo" onClick={onClick} aria-label={t("Recrify home")}>
+    <a className="logo" href="#/" aria-label={t("Recrify home")}>
       <span className="logo-mark" aria-hidden="true">
         <svg viewBox="0 0 32 32" width="32" height="32">
           <rect width="32" height="32" rx="9" fill="currentColor" />
@@ -16,7 +17,7 @@ export function Logo({ onClick, subtitle }) {
         Recrify
         {subtitle && <small>{subtitle}</small>}
       </span>
-    </button>
+    </a>
   );
 }
 

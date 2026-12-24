@@ -17,9 +17,10 @@ Graduation project, B.Sc. Software Engineering, Near East University (2026). Sup
 - Shortlist, reject or mark as hired, keep private notes, and send ready-made email or WhatsApp messages in the candidate's language
 - Open and close roles, export candidates to Excel, download Word reports, and keep a sourcing pipeline
 - Accounts and data stored in PostgreSQL, so the whole team sees the same candidates on every device
-- A demo workspace that runs in the browser without an account
+- A demo workspace that runs in the browser without an account, filled with 20 sample roles (English and Arabic) and 140 made-up applicants
 
 **For candidates**
+- A public job board (`#/jobs`) with every open role from every company, with search and filters for location, company and language
 - Apply from any phone in Arabic or English, with a resume in Arabic or English (PDF, DOCX or TXT)
 - A short AI interview: type or speak on any question, with questions read aloud by a natural voice
 - A reference code to check where the application stands at any time
@@ -75,8 +76,8 @@ Deployment steps are in [DEPLOY.md](DEPLOY.md).
 
 ## Testing
 
-- Frontend: `npm test` runs 27 tests that click through the careers site, the application and interview, company sign-up, candidate review and the Arabic interface.
-- Backend: 82 API checks (accounts, roles, signed scores, data separation between companies, rate limits) run against PostgreSQL and SQLite, plus a full end-to-end run of the production build against the real server.
+- Frontend: `npm test` runs 32 tests that click through the main page and job board, the careers site, the application and interview, company sign-up, candidate review and the Arabic interface.
+- Backend: 84 API checks (accounts, roles, signed scores, data separation between companies, rate limits) run against PostgreSQL and SQLite, plus a full end-to-end run of the production build against the real server.
 
 ## Author
 
