@@ -7,6 +7,7 @@ local runs and tests but is wiped whenever the host rebuilds the server.
 import json
 import os
 import secrets
+import tempfile
 import uuid
 from datetime import datetime, timezone
 
@@ -98,7 +99,12 @@ def database_url() -> str:
     if url.startswith("DATABASE_URL="):
         url = url.split("=", 1)[1].strip()
     if not url:
-        path = _clean(os.getenv("SQLITE_PATH")) or os.path.join(os.path.dirname(os.path.abspath(__file__)), "recrify_local.db")
+        path = _clean(os.getenv("SQLITE_PATH"))
+        if not path:
+            here = os.path.dirname(os.path.abspath(__file__))
+            # Some hosts run the app from a folder it can't write to; use the temporary folder then.
+            folder = here if os.access(here, os.W_OK) else tempfile.gettempdir()
+            path = os.path.join(folder, "recrify_local.db")
         return f"sqlite:///{path}"
     # Supabase and Heroku style addresses start with postgres://
     if url.startswith("postgres://"):
