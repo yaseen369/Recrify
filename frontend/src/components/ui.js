@@ -114,7 +114,7 @@ export function ScoreRing({ score, size = 64, label }) {
         <circle className="ring-bg" cx="18" cy="18" r={r} />
         <circle className="ring-fg" cx="18" cy="18" r={r} strokeDasharray={`${s} ${100 - s}`} strokeDashoffset="25" />
       </svg>
-      <span>{s}</span>
+      <span style={{ fontSize: Math.round(size * 0.3) }}>{s}</span>
     </div>
   );
 }

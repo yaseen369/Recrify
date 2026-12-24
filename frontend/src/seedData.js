@@ -224,6 +224,25 @@ const LAST = [
 ];
 const EN_COMPANIES = ["Gulf Systems", "Nile Digital", "Desert Rose Trading", "Blue Coast Logistics", "Oasis Health", "Falcon Engineering", "Red Sea Retail", "Crescent Labs"];
 const AR_COMPANIES = ["شركة الخليج للأنظمة", "مؤسسة النيل الرقمية", "مجموعة الواحة الطبية", "شركة الصقر للهندسة", "مؤسسة البحر الأحمر للتجارة", "شركة الهلال"];
+// Past employers that fit each field, so a nurse's resume names a hospital, not a software firm.
+const PAST_EMPLOYERS = {
+  Engineering: ["Nile Digital", "Crescent Labs", "Gulf Systems"],
+  Projects: ["Falcon Engineering", "Red Sea Construction"],
+  Facilities: ["Falcon Engineering", "Red Sea Construction"],
+  Hardware: ["Crescent Labs", "Falcon Engineering"],
+  Finance: ["Gulf Systems", "Desert Rose Trading"],
+  "Customer Care": ["Nile Digital", "Red Sea Retail"],
+  Marketing: ["Red Sea Retail", "Nile Digital"],
+  People: ["Gulf Systems", "Oasis Health"],
+  Operations: ["Blue Coast Logistics", "Desert Rose Trading"],
+  PMO: ["Falcon Engineering", "Gulf Systems"],
+  "المالية": ["مؤسسة البحر الأحمر للتجارة", "شركة الهلال"],
+  "المبيعات": ["مؤسسة البحر الأحمر للتجارة", "شركة الهلال"],
+  "الرعاية الصحية": ["مجموعة الواحة الطبية", "مستشفى النخبة"],
+  "التعليم": ["مدارس المستقبل الأهلية", "أكاديمية النور"],
+  "الصيدلية": ["صيدليات الشفاء", "مجموعة الواحة الطبية"],
+  "الإدارة": ["فندق الخليج", "مجموعة الواحة الطبية"],
+};
 const EN_UNIS = ["King Saud University", "Cairo University", "American University of Sharjah", "Qatar University", "University of Khartoum", "Near East University"];
 const AR_UNIS = ["جامعة الملك سعود", "جامعة القاهرة", "جامعة قطر", "جامعة الخرطوم", "جامعة الملك عبدالعزيز"];
 
@@ -290,6 +309,104 @@ const NOTES_AR = [
   "متاح للبدء بعد شهر. اطلب مرجعين.",
 ];
 
+// What kind of requirement a skill is, so the sample evidence reads like a real resume line.
+const SKILL_KIND = {
+  language: ["Arabic and English", "العربية والإنجليزية"],
+  license: ["PMP", "رخصة قيادة", "ترخيص تمريض", "شهادة BLS", "ترخيص مزاولة المهنة"],
+  soft: ["Problem solving", "Patience", "Stakeholder management", "Employee relations", "Supplier communication", "التفاوض", "اللباقة في التعامل", "التواصل مع أولياء الأمور"],
+  knowledge: ["Saudi Labor Law", "Safety standards", "Statistics", "Circuit analysis", "Accessibility", "Agile", "الرياضيات", "معرفة الأدوية", "ضريبة القيمة المضافة"],
+  equipment: ["HVAC", "Pumps and compressors", "Microcontrollers"],
+  work: [
+    "Site supervision", "Cost estimation", "Hardware testing", "PCB design", "Reporting", "Phone support", "Live chat",
+    "Content writing", "Arabic copywriting", "Social media", "SEO", "Recruitment", "Payroll", "Onboarding", "Branding",
+    "Arabic typography", "Motion graphics", "Shipment tracking", "Customs clearance", "Inventory control", "Maintenance planning",
+    "Unit testing", "Monitoring", "Budgeting", "Risk management", "App Store publishing",
+    "القيود اليومية", "المطابقات البنكية", "التقارير الشهرية", "المبيعات الميدانية", "تحقيق المستهدف", "خدمة العملاء",
+    "رعاية المرضى", "توثيق السجلات", "إعطاء الأدوية", "العمل بنظام المناوبات", "تخطيط الدروس", "إدارة الصف", "تقييم الطلاب",
+    "التعليم الإلكتروني", "صرف الوصفات", "استشارات المرضى", "إدارة المخزون", "استقبال الزوار", "الرد على الهاتف", "جدولة المواعيد",
+  ],
+};
+const kindOf = (skill) => Object.keys(SKILL_KIND).find((k) => SKILL_KIND[k].includes(skill)) || "tool";
+// "Phone support" -> "phone support"; names and acronyms keep their capitals.
+const LOWER_WORDS = ["Microcontrollers", "Patience", "Budgeting", "Branding", "Payroll", "Onboarding", "Recruitment", "Reporting", "Monitoring", "Statistics", "Accessibility"];
+const lowerSkill = (skill) => {
+  const lower = skill.charAt(0).toLowerCase() + skill.slice(1);
+  if (LOWER_WORDS.includes(skill)) return lower;
+  if (/^(Arabic|Saudi|App|Google|Microsoft|Adobe|Power|Primavera|Altium|Civil|Embedded)\b/.test(skill)) return skill;
+  return /^[A-Z][a-z]+ [a-z]/.test(skill) ? lower : skill;
+};
+
+const EVIDENCE = {
+  en: {
+    tool: {
+      yes: ["Used {lskill} daily for {years} years at {company}.", "{years} years of hands-on {lskill} work at {company}."],
+      partly: ["Used {lskill} on one short project at {company}.", "Completed an online course in {lskill}."],
+    },
+    work: {
+      yes: ["Responsible for {lskill} at {company} for {years} years.", "Handled {lskill} at {company} for {years} years."],
+      partly: ["Helped with {lskill} during an internship.", "Some {lskill} alongside another main role at {company}."],
+    },
+    soft: {
+      yes: ["Led a team of five at {company}, a role built on {lskill}.", "Manager's reference from {company} praises their {lskill}."],
+      partly: ["Lists {lskill} in the profile summary, without an example.", "Mentions {lskill} once, with no example."],
+    },
+    knowledge: {
+      yes: ["Applied {lskill} in daily work at {company} for {years} years.", "Trained colleagues on {lskill} at {company}."],
+      partly: ["Studied {lskill} at university.", "Attended a short workshop on {lskill}."],
+    },
+    equipment: {
+      yes: ["Installed and maintained {lskill} at {company} for {years} years.", "Worked on {lskill} every day at {company}."],
+      partly: ["Some {lskill} work during an internship.", "Assisted senior engineers with {lskill} at {company}."],
+    },
+    language: {
+      yes: ["Served customers in Arabic and English at {company} for {years} years.", "Wrote reports and emails in both Arabic and English at {company}."],
+      partly: ["Lists Arabic and English under languages, without a work example.", "Native Arabic; English listed as intermediate."],
+    },
+    license: {
+      yes: ["{skill} certified since {since}.", "Holds a current {skill} certificate."],
+      partly: ["Preparing for the {skill} exam.", "{skill} certificate expired in {since}; renewal not mentioned."],
+    },
+  },
+  ar: {
+    tool: {
+      yes: ["استخدم {skill} يومياً لمدة {years} سنوات في {company}.", "خبرة عملية في {skill} لمدة {years} سنوات لدى {company}."],
+      partly: ["استخدم {skill} في مشروع قصير لدى {company}.", "أكمل دورة تدريبية في {skill}."],
+    },
+    work: {
+      yes: ["تولّى {skill} في {company} لمدة {years} سنوات.", "مسؤول عن {skill} لدى {company} منذ {years} سنوات."],
+      partly: ["شارك في {skill} خلال فترة تدريب.", "مارس {skill} بجانب مهامه الأساسية في {company}."],
+    },
+    soft: {
+      yes: ["قاد فريقاً من خمسة أشخاص في {company}، وهو ما يتطلب {skill}.", "خطاب توصية من {company} يشيد بـ{skill}."],
+      partly: ["يذكر {skill} في ملخص السيرة دون مثال عملي.", "يشير إلى {skill} مرة واحدة دون مثال."],
+    },
+    knowledge: {
+      yes: ["طبّق {skill} في عمله اليومي لدى {company} لمدة {years} سنوات.", "درّب زملاءه على {skill} في {company}."],
+      partly: ["درس {skill} في الجامعة.", "حضر ورشة قصيرة عن {skill}."],
+    },
+    equipment: {
+      yes: ["ركّب وصان {skill} في {company} لمدة {years} سنوات.", "عمل على {skill} يومياً في {company}."],
+      partly: ["عمل على {skill} خلال فترة تدريب.", "ساعد المهندسين في {skill} لدى {company}."],
+    },
+    language: {
+      yes: ["خدم العملاء بالعربية والإنجليزية في {company} لمدة {years} سنوات.", "كتب التقارير والمراسلات بالعربية والإنجليزية في {company}."],
+      partly: ["يذكر العربية والإنجليزية ضمن اللغات دون مثال عملي.", "العربية لغته الأم، والإنجليزية بمستوى متوسط."],
+    },
+    license: {
+      yes: ["يحمل {skill} سارية المفعول.", "حاصل على {skill} منذ {since}."],
+      partly: ["{skill} قيد الإصدار.", "انتهت صلاحية {skill} في {since} دون ذكر التجديد."],
+    },
+  },
+};
+const STRENGTH = {
+  en: { tool: "Hands-on {lskill} experience", work: "Experienced in {lskill}", soft: "Shows {lskill} with real examples", knowledge: "Solid knowledge of {lskill}", equipment: "Practical work on {lskill}", language: "Works in Arabic and English", license: "{skill} certified" },
+  ar: { tool: "خبرة عملية في {skill}", work: "خبرة في {skill}", soft: "يُظهر {skill} بأمثلة حقيقية", knowledge: "معرفة جيدة بـ{skill}", equipment: "خبرة عملية في {skill}", language: "يعمل بالعربية والإنجليزية", license: "يحمل {skill}" },
+};
+const GAP = {
+  en: { license: "No {skill} certificate mentioned", language: "Little evidence of working in Arabic and English", default: "Little evidence of {lskill}" },
+  ar: { license: "لا يذكر {skill}", language: "لا دليل كافٍ على العمل بالعربية والإنجليزية", default: "لا يظهر دليل كافٍ على {skill}" },
+};
+
 const fill = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => v[k]);
 const tier = (score) => (score >= 75 ? "high" : score >= 50 ? "mid" : "low");
 
@@ -297,7 +414,7 @@ function makeApplicants() {
   const r = rng(20261224);
   const out = [];
   const used = new Set();
-  ROLE_ROWS.forEach(([jobId, lang, title, , , posted, status, count, skills], roleIdx) => {
+  ROLE_ROWS.forEach(([jobId, lang, title, , department, posted, status, count, skills], roleIdx) => {
     const ar = lang === "ar";
     const job = SEEDED_JOBS[roleIdx];
     const roleApps = [];
@@ -314,7 +431,7 @@ function makeApplicants() {
       const [lastEn, lastAr] = LAST[li];
       const name = ar ? `${firstAr} ${lastAr}` : `${firstEn} ${lastEn}`;
       const email = `${firstEn}.${lastEn}`.toLowerCase().replace(/[^a-z.]/g, "") + `${(roleIdx * 7 + i) % 90 + 10}@example.com`;
-      const company = pick(r, ar ? AR_COMPANIES : EN_COMPANIES);
+      const company = pick(r, PAST_EMPLOYERS[department] || (ar ? AR_COMPANIES : EN_COMPANIES));
       const quality = clamp(0.25 + r() * 0.65 + (r() - 0.5) * 0.2, 0.05, 0.98);
       const years = 2 + Math.floor(quality * 8);
 
@@ -322,10 +439,10 @@ function makeApplicants() {
       const requirements = skills.map((skill) => {
         const x = r();
         const met = x < quality ? "yes" : x < quality + 0.25 ? "partly" : "no";
-        const evidence = met === "no" ? "" : ar
-          ? (met === "yes" ? `${years} سنوات خبرة في ${skill} لدى ${company}.` : `استخدام محدود لـ ${skill} في مشروع جامعي.`)
-          : (met === "yes" ? `${years} years using ${skill} at ${company}.` : `Some ${skill} in a university project.`);
-        return { requirement: skill, met, evidence };
+        const kind = kindOf(skill);
+        const vars = { skill, lskill: lowerSkill(skill), company, years, since: 2016 + Math.floor(r() * 8) };
+        const evidence = met === "no" ? "" : fill(pick(r, EVIDENCE[lang][kind][met]), vars);
+        return { requirement: skill, met, evidence, kind, vars };
       });
       const metPts = requirements.reduce((s, q) => s + (q.met === "yes" ? 1 : q.met === "partly" ? 0.5 : 0), 0);
       const resumeScore = clamp(Math.round((metPts / skills.length) * 100 + (r() - 0.5) * 10), 5, 98);
@@ -349,8 +466,9 @@ function makeApplicants() {
       const interviewScore = Math.round(answers.reduce((sum, a) => sum + a.score, 0) / answers.length);
       const finalScore = Math.round(resumeScore * job.weightResume + interviewScore * (1 - job.weightResume));
 
-      const strengths = requirements.filter((q) => q.met === "yes").slice(0, 4).map((q) => (ar ? `خبرة واضحة في ${q.requirement}` : `Clear ${q.requirement} experience`));
-      const weaknesses = requirements.filter((q) => q.met !== "yes").slice(0, 3).map((q) => (ar ? `لا يظهر دليل كافٍ على ${q.requirement}` : `Little evidence of ${q.requirement}`));
+      const strengths = requirements.filter((q) => q.met === "yes").slice(0, 4).map((q) => fill(STRENGTH[lang][q.kind], q.vars));
+      const weaknesses = requirements.filter((q) => q.met !== "yes").slice(0, 3).map((q) => fill(GAP[lang][q.kind] || GAP[lang].default, q.vars));
+      requirements.forEach((q) => { delete q.kind; delete q.vars; });
       const metCount = requirements.filter((q) => q.met === "yes").length;
       const summary = ar
         ? `يستوفي ${metCount} من ${skills.length} متطلبات رئيسية، مع خبرة ${years} سنوات لدى ${company}.`

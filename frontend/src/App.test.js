@@ -325,6 +325,22 @@ describe("helpers", () => {
     }
   });
 
+  test("sample evidence reads like a real resume line for each kind of skill", () => {
+    const lines = SEEDED_APPLICATIONS.flatMap((a) => a.ats.requirements.map((q) => q.evidence).concat(a.ats.strengths, a.ats.weaknesses)).filter(Boolean);
+    expect(lines.some((l) => /years using|in a university project|undefined|\{/.test(l))).toBe(false);
+    expect(lines.some((l) => /autoCAD|python|figma|\bpMP/.test(l))).toBe(false);
+    expect(lines).toEqual(expect.arrayContaining([expect.stringMatching(/praises their patience|Patience/)]));
+    const nurse = SEEDED_APPLICATIONS.filter((a) => a.jobId === "demo_nurse_ar");
+    expect(nurse.every((a) => /مستشفى|الواحة/.test(a.ats.summary))).toBe(true);
+  });
+
+  test("the score number is centred inside its ring", () => {
+    const css = fs.readFileSync(path.join(__dirname, "App.css"), "utf8");
+    const rule = css.match(/\.score-ring span \{([^}]*)\}/)[1];
+    for (const part of ["position: absolute", "inset: 0", "display: flex", "align-items: center", "justify-content: center"]) expect(rule).toContain(part);
+    expect(css).not.toMatch(/\.score-ring \{[^}]*inline-grid/);
+  });
+
   test("sample data: example emails only, explained scores, old records dropped", () => {
     for (const a of SEEDED_APPLICATIONS) {
       expect(a.candidateEmail).toMatch(/@example\.com$/);
