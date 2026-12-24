@@ -998,6 +998,10 @@ describe("help, policies, contact and complaints", () => {
     expect(footer().getByRole("link", { name: /^contact us$/i })).toHaveAttribute("href", "#/contact");
     expect(footer().getByRole("link", { name: /^complaints$/i })).toHaveAttribute("href", "#/complaints");
     expect(footer().getByRole("link", { name: /yaseen abdelrhman/i })).toHaveAttribute("href", "https://yaseen369.github.io");
+    for (const h of ["#/", "#/help", "#/faq", "#/about", "#/privacy", "#/terms", "#/contact", "#/complaints"]) {
+      await go(h);
+      expect(document.body.textContent).not.toMatch(/yassin\.freelance|905488665458|5488665458/);
+    }
     // the privacy page says what really happens to data
     await go("#/privacy");
     expect(screen.getByText(/cloudflare workers ai/i)).toBeInTheDocument();
@@ -1031,8 +1035,8 @@ describe("help, policies, contact and complaints", () => {
     HTMLAnchorElement.prototype.click = jest.fn(function click() { clicked.push(this.href); });
     window.location.hash = "#/contact";
     render(<App />);
-    expect(screen.getByRole("link", { name: "yassin.freelance.eng@gmail.com" })).toHaveAttribute("href", "mailto:yassin.freelance.eng@gmail.com");
-    expect(screen.getByRole("link", { name: "+905488665458" })).toHaveAttribute("href", "https://wa.me/905488665458");
+    // his email and number are never shown on the page; the form sends people there
+    expect(document.body.textContent).not.toMatch(/yassin\.freelance|905488665458|5488665458/);
     fireEvent.click(screen.getByRole("button", { name: /continue in my mail app/i }));
     expect(screen.getByText(/valid email address/i)).toBeInTheDocument();
     expect(screen.getByText(/at least 10 characters/i)).toBeInTheDocument();
@@ -1062,6 +1066,7 @@ describe("help, policies, contact and complaints", () => {
     expect(wa).toMatch(/^https:\/\/wa\.me\/905488665458\?text=/);
     expect(decodeURIComponent(wa.split("text=")[1])).toContain("Message type: A complaint");
     expect(screen.getByRole("link", { name: /open whatsapp/i })).toHaveAttribute("href", wa);
+    expect(document.body.textContent).not.toMatch(/yassin\.freelance|905488665458/);
     await waitFor(() => expect(callsTo("/api/public/messages").length).toBe(2));
     expect(bodyOf(callsTo("/api/public/messages")[1]).kind).toBe("complaint");
     opened.mockRestore();

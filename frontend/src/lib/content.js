@@ -5,11 +5,12 @@ import { getLang } from "./i18n";
 
 export const LAST_UPDATED = { en: "24 December 2026", ar: "24 ديسمبر 2026" };
 
-// The address shown on the Contact page, chosen by the owner (24 Dec 2026).
-// Leave it empty to show the form only.
+// Where the Contact form sends people when they pick Email, chosen by the owner (24 Dec 2026).
+// It is never shown as text on the page (his wish): the form opens the visitor's mail app with it.
 export const SUPPORT_EMAIL = "yassin.freelance.eng@gmail.com";
 export const PORTFOLIO_URL = "https://yaseen369.github.io";
-// WhatsApp number for the Contact page, digits only with the country code (confirmed 24 Dec 2026).
+// WhatsApp number the Contact form opens, digits only with the country code (confirmed 24 Dec 2026).
+// Also never shown as text on the page.
 export const SUPPORT_WHATSAPP = "905488665458";
 
 const HELP = {

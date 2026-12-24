@@ -97,12 +97,6 @@ export default function ContactPage({ kind: initialKind, companySlug, reference:
         <div className="apply-head">
           <h1>{t("Contact us")}</h1>
           <p className="muted">{t("Send a question, a complaint or feedback by email or WhatsApp. We read every message.")}</p>
-          {SUPPORT_EMAIL && (
-            <p className="contact-email"><FiMail aria-hidden="true" /> {t("Email")}: <a className="link ltr-inline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a></p>
-          )}
-          {SUPPORT_WHATSAPP && (
-            <p className="contact-email"><FiMessageCircle aria-hidden="true" /> WhatsApp: <a className="link ltr-inline" href={`https://wa.me/${SUPPORT_WHATSAPP}`} target="_blank" rel="noopener noreferrer" dir="ltr">+{SUPPORT_WHATSAPP}</a></p>
-          )}
         </div>
         {state.sent ? (
           <div className="card done-card" role="status">
