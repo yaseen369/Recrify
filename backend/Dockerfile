@@ -7,7 +7,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Run as a non-root user (required by Hugging Face Spaces, good practice elsewhere)
-RUN useradd -m -u 1000 user
+RUN useradd -m -u 1000 user && mkdir -p /app && chown user /app
 WORKDIR /app
 
 COPY --chown=user requirements.txt .
