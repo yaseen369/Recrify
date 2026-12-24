@@ -11,3 +11,6 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local database used when DATABASE_URL is not set
+backend/recrify_local.db

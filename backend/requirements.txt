@@ -39,8 +39,8 @@ typing_extensions==4.13.2
 uritemplate==4.1.1
 urllib3==2.4.0
 uvicorn==0.34.2
-psycopg2-binary
-sqlalchemy
+psycopg2-binary==2.9.13
+SQLAlchemy==2.1.10
 python-docx==1.1.2
 PyPDF2==3.0.1
 python-multipart==0.0.20

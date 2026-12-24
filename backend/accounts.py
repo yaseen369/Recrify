@@ -1,0 +1,412 @@
+"""Company accounts, the hiring workspace API and public careers pages."""
+import hashlib
+import re
+import unicodedata
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+import store
+from security import RateLimiter, client_ip, hash_password, sign, unsign, verify_password
+
+router = APIRouter(prefix="/api")
+
+SESSION_TTL = 30 * 24 * 3600
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+RESERVED_SLUGS = {"demo", "admin", "api", "www", "recrify", "app", "hr", "login", "signup", "jobs", "c", "status", "help"}
+LANG_CODES = {"en-US", "ar-SA", "tr-TR", "fr-FR"}
+
+signup_limiter = RateLimiter(5, 3600)
+login_limiter = RateLimiter(10, 900)
+apply_limiter = RateLimiter(10, 3600)
+status_limiter = RateLimiter(60, 600)
+
+
+def text_hash(text: str) -> str:
+    """Short fingerprint used to tie a resume and an interview to one role and one CV."""
+    normalized = re.sub(r"\s+", " ", (text or "").replace("\r", "")).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
+
+
+def _too_many(limiter, key, what):
+    if not limiter.allow(key):
+        raise HTTPException(status_code=429, detail=f"Too many {what}. Please wait {max(1, limiter.retry_after(key) // 60)} minute(s) and try again.")
+
+
+def make_slug(name: str) -> str:
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")[:40].strip("-")
+    if len(slug) < 3 or slug in RESERVED_SLUGS:
+        slug = f"company-{slug}" if slug else "company"
+    base, n = slug, 2
+    while store.slug_taken(slug):
+        slug = f"{base}-{n}"
+        n += 1
+    return slug
+
+
+def _session_for(row):
+    fingerprint = hashlib.sha256(row["password_hash"].encode()).hexdigest()[:12]
+    return sign("session", {"cid": row["id"], "pv": fingerprint}, SESSION_TTL)
+
+
+def current_company(authorization: str = Header(default="")):
+    token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+    data = unsign("session", token) if token else None
+    row = store.get_company(data.get("cid")) if isinstance(data, dict) else None
+    if not row or hashlib.sha256(row["password_hash"].encode()).hexdigest()[:12] != data.get("pv"):
+        raise HTTPException(status_code=401, detail="Please sign in again.")
+    return row
+
+
+# ---------- request bodies ----------
+
+class SignupBody(BaseModel):
+    company_name: str = Field(min_length=2, max_length=120)
+    email: str = Field(max_length=254)
+    password: str = Field(min_length=8, max_length=200)
+    language: str = "en-US"
+
+
+class LoginBody(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+
+
+class CompanyPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    about: str | None = Field(default=None, max_length=2000)
+    website: str | None = Field(default=None, max_length=255)
+    defaultLanguage: str | None = None
+
+
+class PasswordBody(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(min_length=8, max_length=200)
+
+
+class DeleteAccountBody(BaseModel):
+    password: str = Field(max_length=200)
+
+
+class JobBody(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    requirements: str = Field(min_length=30, max_length=20000)
+    questionCount: int = Field(default=4, ge=1, le=20)
+    weightResume: float = Field(default=0.6, ge=0, le=1)
+    status: str = "open"
+
+
+class JobPatch(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=200)
+    requirements: str | None = Field(default=None, min_length=30, max_length=20000)
+    questionCount: int | None = Field(default=None, ge=1, le=20)
+    weightResume: float | None = Field(default=None, ge=0, le=1)
+    status: str | None = None
+
+
+class ApplicationPatch(BaseModel):
+    status: str | None = None
+    notes: str | None = Field(default=None, max_length=5000)
+
+
+class SourcedBody(BaseModel):
+    jobId: str = Field(max_length=40)
+    data: dict = Field(default_factory=dict)
+
+
+class SourcedPatch(BaseModel):
+    data: dict = Field(default_factory=dict)
+
+
+class ApplyBody(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    email: str = Field(max_length=254)
+    phone: str = Field(default="", max_length=40)
+    language: str = "en-US"
+    consent: bool = False
+    resumeToken: str = Field(max_length=400_000)
+    interviewToken: str = Field(max_length=400_000)
+
+
+def _check_email(email):
+    e = (email or "").strip().lower()
+    if not EMAIL_RE.match(e):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    return e
+
+
+def _check_lang(lang):
+    return lang if lang in LANG_CODES else "en-US"
+
+
+# ---------- accounts ----------
+
+@router.post("/auth/signup")
+def signup(body: SignupBody, request: Request):
+    _too_many(signup_limiter, client_ip(request), "sign-ups from this network")
+    email = _check_email(body.email)
+    name = body.company_name.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="Please enter your company's name.")
+    if store.get_company_by_email(email):
+        raise HTTPException(status_code=409, detail="An account with this email already exists. Try signing in.")
+    try:
+        row = store.create_company(name=name, slug=make_slug(name), email=email,
+                                   password_hash=hash_password(body.password), default_language=_check_lang(body.language))
+    except store.Conflict:
+        raise HTTPException(status_code=409, detail="An account with this email already exists. Try signing in.")
+    return {"token": _session_for(row), "company": store.company_private(row)}
+
+
+@router.post("/auth/login")
+def login(body: LoginBody, request: Request):
+    email = (body.email or "").strip().lower()
+    _too_many(login_limiter, f"{client_ip(request)}|{email}", "sign-in attempts")
+    row = store.get_company_by_email(email) if email else None
+    if not row or not verify_password(body.password, row["password_hash"]):
+        raise HTTPException(status_code=401, detail="That email and password don't match an account.")
+    return {"token": _session_for(row), "company": store.company_private(row)}
+
+
+@router.get("/me")
+def me(company=Depends(current_company)):
+    return {"company": store.company_private(company)}
+
+
+@router.patch("/me")
+def patch_me(body: CompanyPatch, company=Depends(current_company)):
+    fields = {}
+    if body.name is not None:
+        fields["name"] = body.name.strip()
+    if body.about is not None:
+        fields["about"] = body.about.strip()
+    if body.website is not None:
+        w = body.website.strip()
+        if w and not re.match(r"^https?://[^\s/$.?#].[^\s]*$", w, re.IGNORECASE):
+            raise HTTPException(status_code=400, detail="Please enter a full website address, like https://example.com.")
+        fields["website"] = w
+    if body.defaultLanguage is not None:
+        fields["default_language"] = _check_lang(body.defaultLanguage)
+    row = store.update_company(company["id"], **fields)
+    return {"company": store.company_private(row)}
+
+
+@router.post("/me/password")
+def change_password(body: PasswordBody, company=Depends(current_company)):
+    if not verify_password(body.current, company["password_hash"]):
+        raise HTTPException(status_code=400, detail="Your current password isn't right.")
+    row = store.update_company(company["id"], password_hash=hash_password(body.new))
+    return {"token": _session_for(row), "company": store.company_private(row)}
+
+
+@router.post("/me/delete")
+def delete_account(body: DeleteAccountBody, company=Depends(current_company)):
+    if not verify_password(body.password, company["password_hash"]):
+        raise HTTPException(status_code=400, detail="Your password isn't right.")
+    store.delete_company(company["id"])
+    return {"deleted": True}
+
+
+@router.get("/workspace")
+def workspace(company=Depends(current_company)):
+    cid = company["id"]
+    return {
+        "company": store.company_private(company),
+        "jobs": [store.job_out(j) for j in store.list_jobs(cid)],
+        "applications": [store.application_out(a, t) for a, t in store.list_applications(cid)],
+        "sourced": [store.sourced_out(s) for s in store.list_sourced(cid)],
+    }
+
+
+# ---------- roles ----------
+
+def _job_status(value):
+    if value not in store.JOB_STATUSES:
+        raise HTTPException(status_code=400, detail="A role is either open or closed.")
+    return value
+
+
+@router.post("/jobs")
+def create_job(body: JobBody, company=Depends(current_company)):
+    row = store.create_job(company["id"], title=body.title.strip(), requirements=body.requirements.strip(),
+                           question_count=body.questionCount, weight_resume=round(body.weightResume, 4),
+                           status=_job_status(body.status))
+    return {"job": store.job_out(row)}
+
+
+@router.patch("/jobs/{job_id}")
+def patch_job(job_id: str, body: JobPatch, company=Depends(current_company)):
+    if not store.get_job(company["id"], job_id):
+        raise HTTPException(status_code=404, detail="This role no longer exists.")
+    fields = {}
+    if body.title is not None:
+        fields["title"] = body.title.strip()
+    if body.requirements is not None:
+        fields["requirements"] = body.requirements.strip()
+    if body.questionCount is not None:
+        fields["question_count"] = body.questionCount
+    if body.weightResume is not None:
+        fields["weight_resume"] = round(body.weightResume, 4)
+    if body.status is not None:
+        fields["status"] = _job_status(body.status)
+    return {"job": store.job_out(store.update_job(company["id"], job_id, **fields))}
+
+
+@router.delete("/jobs/{job_id}")
+def remove_job(job_id: str, company=Depends(current_company)):
+    if not store.delete_job(company["id"], job_id):
+        raise HTTPException(status_code=404, detail="This role no longer exists.")
+    return {"deleted": True}
+
+
+@router.delete("/jobs/{job_id}/applications")
+def remove_job_applications(job_id: str, company=Depends(current_company)):
+    return {"deleted": store.delete_applications_for_job(company["id"], job_id)}
+
+
+# ---------- candidates ----------
+
+@router.patch("/applications/{app_id}")
+def patch_application(app_id: str, body: ApplicationPatch, company=Depends(current_company)):
+    row, _ = store.get_application(company["id"], app_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="This candidate no longer exists.")
+    fields = {}
+    if body.status is not None:
+        if body.status not in store.APPLICATION_STATUSES:
+            raise HTTPException(status_code=400, detail="Unknown decision.")
+        fields["status"] = body.status
+    if body.notes is not None:
+        fields["notes"] = body.notes
+    row, title = store.update_application(company["id"], app_id, **fields)
+    return {"application": store.application_out(row, title)}
+
+
+@router.delete("/applications/{app_id}")
+def remove_application(app_id: str, company=Depends(current_company)):
+    if not store.delete_application(company["id"], app_id):
+        raise HTTPException(status_code=404, detail="This candidate no longer exists.")
+    return {"deleted": True}
+
+
+# ---------- sourcing ----------
+
+def _clean_sourced(data: dict):
+    allowed = ("name", "headline", "location", "profileUrl", "cvUrl", "email", "phone", "source", "notes", "status", "resumeText")
+    out = {}
+    for k in allowed:
+        v = data.get(k)
+        if v is None:
+            continue
+        out[k] = str(v)[:5000]
+    return out
+
+
+@router.post("/sourced")
+def add_sourced(body: SourcedBody, company=Depends(current_company)):
+    if not store.get_job(company["id"], body.jobId):
+        raise HTTPException(status_code=404, detail="This role no longer exists.")
+    row = store.create_sourced(company["id"], body.jobId, _clean_sourced(body.data))
+    return {"candidate": store.sourced_out(row)}
+
+
+@router.patch("/sourced/{sid}")
+def patch_sourced(sid: str, body: SourcedPatch, company=Depends(current_company)):
+    row = store.get_sourced(company["id"], sid)
+    if not row:
+        raise HTTPException(status_code=404, detail="This candidate no longer exists.")
+    data = store.sourced_out(row)
+    for k in ("id", "jobId", "createdAt"):
+        data.pop(k, None)
+    data.update(_clean_sourced(body.data))
+    return {"candidate": store.sourced_out(store.update_sourced(company["id"], sid, data))}
+
+
+@router.delete("/sourced/{sid}")
+def remove_sourced(sid: str, company=Depends(current_company)):
+    if not store.delete_sourced(company["id"], sid):
+        raise HTTPException(status_code=404, detail="This candidate no longer exists.")
+    return {"deleted": True}
+
+
+# ---------- public careers pages ----------
+
+def _public_company(slug):
+    row = store.get_company_by_slug((slug or "").lower())
+    if not row:
+        raise HTTPException(status_code=404, detail="This careers page doesn't exist.")
+    return row
+
+
+@router.get("/public/companies/{slug}")
+def public_company(slug: str):
+    row = _public_company(slug)
+    return {"company": store.company_public(row), "jobs": [store.job_out(j) for j in store.list_jobs(row["id"], only_open=True)]}
+
+
+@router.get("/public/companies/{slug}/jobs/{job_id}")
+def public_job(slug: str, job_id: str):
+    row = _public_company(slug)
+    job = store.get_job(row["id"], job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="This role isn't available.")
+    return {"company": store.company_public(row), "job": store.job_out(job)}
+
+
+@router.post("/public/companies/{slug}/jobs/{job_id}/applications")
+def public_apply(slug: str, job_id: str, body: ApplyBody, request: Request):
+    _too_many(apply_limiter, client_ip(request), "applications from this network")
+    row = _public_company(slug)
+    job = store.get_job(row["id"], job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="This role isn't available.")
+    if job["status"] != "open":
+        raise HTTPException(status_code=410, detail="This role is no longer accepting applications.")
+    if not body.consent:
+        raise HTTPException(status_code=400, detail="Please agree to how your application will be used.")
+    email = _check_email(body.email)
+    resume = unsign("resume", body.resumeToken)
+    interview = unsign("interview", body.interviewToken)
+    if not isinstance(resume, dict) or not isinstance(interview, dict):
+        raise HTTPException(status_code=400, detail="Your application has expired. Please upload your resume again.")
+    jh = text_hash(job["requirements"])
+    if resume.get("jh") != jh or interview.get("jh") != jh:
+        raise HTTPException(status_code=409, detail="This role was updated while you were applying. Please start your application again.")
+    if resume.get("rh") != interview.get("rh"):
+        raise HTTPException(status_code=400, detail="Your interview doesn't match the uploaded resume. Please start again.")
+    wr = float(job["weight_resume"])
+    resume_score = max(0, min(100, int(resume.get("score") or 0)))
+    interview_score = max(0, min(100, int(interview.get("score") or 0)))
+    final_score = max(0, min(100, round(resume_score * wr + interview_score * (1 - wr))))
+    try:
+        app_row = store.create_application(row["id"], job_id, {
+            "name": body.name.strip(), "email": email, "phone": body.phone.strip(),
+            "language": _check_lang(body.language),
+            "resume_score": resume_score, "interview_score": interview_score, "final_score": final_score,
+            "ats": resume.get("ats") or {}, "resume_text": resume.get("text") or "",
+            "interviews": interview.get("answers") or [], "interview_summary": interview.get("summary") or "",
+        })
+    except store.Conflict:
+        raise HTTPException(status_code=409, detail="You've already applied for this role with this email address.")
+    return {"publicCode": app_row["public_code"], "finalScore": final_score,
+            "resumeScore": resume_score, "interviewScore": interview_score}
+
+
+# Candidates see a gentle status; a hire stays "in progress" until the company contacts them.
+STATUS_FOR_CANDIDATE = {"new": "received", "shortlisted": "in_progress", "hired": "in_progress", "rejected": "closed"}
+
+
+@router.get("/public/applications/{code}")
+def public_status(code: str, request: Request):
+    _too_many(status_limiter, client_ip(request), "status checks")
+    if not re.fullmatch(r"[A-Za-z0-9]{6,40}", code or ""):
+        raise HTTPException(status_code=404, detail="We couldn't find an application with this reference.")
+    row = store.application_status_by_code(code)
+    if not row:
+        raise HTTPException(status_code=404, detail="We couldn't find an application with this reference.")
+    return {
+        "status": STATUS_FOR_CANDIDATE.get(row["status"], "received"),
+        "jobTitle": row["title"], "companyName": row["company_name"], "companySlug": row["slug"],
+        "submittedAt": store._iso(row["created_at"]), "updatedAt": store._iso(row["updated_at"]),
+    }
