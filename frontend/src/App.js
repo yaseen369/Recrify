@@ -1,19 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import "./App.css";
 import { ToastProvider } from "./components/Toasts";
-import { LS_APPS_KEY, LS_JOBS_KEY, LS_SOURCED_KEY, SS_HR_SESSION_KEY, isValidHrLogin } from "./lib/config";
-import { loadJson, mergeSeedRecords, saveJson } from "./lib/core";
-import { RETIRED_SEED_APP_IDS, SEEDED_APPLICATIONS, SEEDED_JOBS } from "./seedData";
-import { pingBackend } from "./lib/api";
+import { Spinner } from "./components/ui";
+import { PublicLayout } from "./components/SiteLayout";
+import { pingBackend, publicApi } from "./lib/api";
+import { I18nProvider, t, useI18n } from "./lib/i18n";
+import { navigate, parseRoute } from "./lib/router";
+import { DEMO_COMPANY, readSession, useCompanyWorkspace, useDemoStore, writeSession } from "./lib/workspace";
+import LandingPage from "./pages/LandingPage";
 import CareersPage from "./pages/CareersPage";
 import JobPage from "./pages/JobPage";
 import ApplyPage from "./pages/ApplyPage";
-import HrLoginPage from "./pages/HrLoginPage";
+import StatusPage from "./pages/StatusPage";
+import WelcomePage from "./pages/WelcomePage";
+import { LoginPage, SignupPage } from "./pages/AuthPages";
 import HrApp from "./pages/hr/HrApp";
 import NotFound from "./pages/NotFound";
-import { navigate, parseRoute } from "./lib/router";
 
-export { isValidHrLogin, HR_USERNAME, HR_PASSWORD } from "./lib/config";
 export { parseRoute, navigate } from "./lib/router";
 
 function useHashRoute() {
@@ -29,72 +32,153 @@ function useHashRoute() {
   return useMemo(() => parseRoute(hash), [hash]);
 }
 
-function readHrSession() {
-  try { return window.sessionStorage.getItem(SS_HR_SESSION_KEY) === "1"; } catch { return false; }
+// A company's public careers page data, loaded from the server.
+function usePublicCompany(slug) {
+  const [state, setState] = useState({ slug: "", loading: false, error: null, company: null, jobs: [] });
+  const load = useCallback(() => {
+    if (!slug || slug === "demo") return undefined;
+    let alive = true;
+    setState({ slug, loading: true, error: null, company: null, jobs: [] });
+    publicApi.company(slug)
+      .then((data) => { if (alive) setState({ slug, loading: false, error: null, company: data.company, jobs: data.jobs || [] }); })
+      .catch((e) => { if (alive) setState({ slug, loading: false, error: e, company: null, jobs: [] }); });
+    return () => { alive = false; };
+  }, [slug]);
+  useEffect(() => load(), [load]);
+  return { ...state, loading: state.loading || (slug && slug !== "demo" && state.slug !== slug), reload: load };
 }
 
-export default function App() {
+function CareersLoading() {
+  return (
+    <PublicLayout variant="product" minimalHeader>
+      <div className="container narrow section center-block"><Spinner size={28} label={t("Loading…")} /></div>
+    </PublicLayout>
+  );
+}
+
+function Routes() {
+  useI18n(); // re-render everything when the language changes
   const route = useHashRoute();
+  const demo = useDemoStore();
+  const [session, setSessionState] = useState(readSession);
+  const [notice, setNotice] = useState("");
 
-  const [jobs, setJobs] = useState(() => mergeSeedRecords(loadJson(LS_JOBS_KEY, []), SEEDED_JOBS));
-  const [applications, setApplications] = useState(() => mergeSeedRecords(loadJson(LS_APPS_KEY, []), SEEDED_APPLICATIONS, RETIRED_SEED_APP_IDS));
-  const [sourcedCandidates, setSourcedCandidates] = useState(() => loadJson(LS_SOURCED_KEY, []));
-  const [hrAuthed, setHrAuthed] = useState(readHrSession);
+  const setSession = useCallback((s) => {
+    writeSession(s);
+    setSessionState(s);
+  }, []);
 
-  useEffect(() => saveJson(LS_JOBS_KEY, jobs), [jobs]);
-  useEffect(() => saveJson(LS_APPS_KEY, applications), [applications]);
-  useEffect(() => saveJson(LS_SOURCED_KEY, sourcedCandidates), [sourcedCandidates]);
+  const signOut = useCallback((reason) => {
+    setSession(null);
+    if (reason === "expired") {
+      setNotice(t("You were signed out. Please sign in again."));
+      navigate("/login");
+    } else if (reason === "deleted") {
+      setNotice("");
+      navigate("/");
+    } else {
+      setNotice("");
+      navigate("/");
+    }
+  }, [setSession]);
+
+  const companyWs = useCompanyWorkspace(session?.kind === "company" ? session : null, signOut);
+
+  // Keep the saved session's company details current (name changes and so on).
+  useEffect(() => {
+    if (session?.kind === "company" && companyWs.company && companyWs.company !== session.company) {
+      const same = JSON.stringify(companyWs.company) === JSON.stringify(session.company);
+      if (!same) setSession({ ...session, company: companyWs.company });
+    }
+  }, [companyWs.company, session, setSession]);
+
+  // Fetch the latest applicants whenever the recruiter comes back to the workspace.
+  const inWorkspace = route.name === "hr";
+  const refreshWs = companyWs.refresh;
+  useEffect(() => {
+    if (inWorkspace && session?.kind === "company") refreshWs();
+  }, [inWorkspace, route.section, session?.kind, refreshWs]);
 
   // Wake the server early (free hosting sleeps when idle) so the first upload is quicker.
   useEffect(() => { pingBackend(); }, []);
 
-  useEffect(() => {
-    try {
-      if (hrAuthed) window.sessionStorage.setItem(SS_HR_SESSION_KEY, "1");
-      else window.sessionStorage.removeItem(SS_HR_SESSION_KEY);
-    } catch {}
-  }, [hrAuthed]);
-
-  const signIn = useCallback((username, password) => {
-    if (!isValidHrLogin(username, password)) return false;
-    setHrAuthed(true);
-    return true;
-  }, []);
-
-  const signOut = useCallback(() => {
-    setHrAuthed(false);
-    navigate("/");
-  }, []);
-
-  // One application per email per job; a new attempt replaces the old one.
-  const submitApplication = useCallback((record) => {
-    setApplications((prev) => {
-      const next = [...prev];
-      const email = (record.candidateEmail || "").toLowerCase();
-      const idx = next.findIndex((a) => a.jobId === record.jobId && (a.candidateEmail || "").toLowerCase() === email);
-      if (idx >= 0) next[idx] = { ...record, id: next[idx].id, userEdited: true };
-      else next.unshift(record);
-      return next;
-    });
-  }, []);
-
-  const store = {
-    jobs, setJobs,
-    applications, setApplications,
-    sourcedCandidates, setSourcedCandidates,
-    submitApplication,
+  const demoCompany = { ...DEMO_COMPANY, name: t("Recrify Demo Company") };
+  const demoWs = {
+    kind: "demo",
+    company: demoCompany,
+    jobs: demo.jobs,
+    applications: demo.applications,
+    sourced: demo.sourced,
+    loading: false,
+    error: null,
+    reload: () => {},
+    actions: { ...demo.actions, updateCompany: async () => demoCompany },
   };
+  const ws = session?.kind === "company" ? { kind: "company", ...companyWs } : demoWs;
 
-  let page;
-  if (route.name === "careers") page = <CareersPage jobs={jobs} />;
-  else if (route.name === "job") page = <JobPage job={jobs.find((j) => j.id === route.jobId)} />;
-  else if (route.name === "apply") page = <ApplyPage job={jobs.find((j) => j.id === route.jobId)} onSubmit={submitApplication} />;
-  else if (route.name === "hr-login") page = <HrLoginPage authed={hrAuthed} onSignIn={signIn} />;
-  else if (route.name === "hr") {
-    page = hrAuthed
-      ? <HrApp route={route} store={store} onSignOut={signOut} />
-      : <HrLoginPage authed={false} onSignIn={signIn} />;
-  } else page = <NotFound />;
+  const tryDemo = useCallback(() => {
+    setSession({ kind: "demo" });
+    navigate("/hr");
+  }, [setSession]);
 
-  return <ToastProvider>{page}</ToastProvider>;
+  const signedIn = useCallback((s, path) => {
+    setNotice("");
+    setSession(s);
+    navigate(path || "/hr");
+  }, [setSession]);
+
+  const publicSlug = ["careers", "job", "apply"].includes(route.name) ? route.slug : "";
+  const pub = usePublicCompany(publicSlug);
+
+  useEffect(() => {
+    if ((route.name === "login" || route.name === "signup") && session) navigate("/hr");
+  }, [route.name, session]);
+
+  if (route.name === "home") return <LandingPage onTryDemo={tryDemo} />;
+  if (route.name === "signup") return <SignupPage onSignedIn={signedIn} onTryDemo={tryDemo} />;
+  if (route.name === "login") return <LoginPage onSignedIn={signedIn} onTryDemo={tryDemo} notice={notice} />;
+  if (route.name === "status") return <StatusPage code={route.code} demo={{ applications: demo.applications, jobs: demo.jobs }} />;
+
+  if (publicSlug) {
+    let company;
+    let jobs;
+    if (publicSlug === "demo") {
+      company = demoCompany;
+      jobs = demo.jobs.filter((j) => j.status !== "closed");
+    } else {
+      if (pub.loading) return <CareersLoading />;
+      if (pub.error || !pub.company) {
+        return <NotFound title={pub.error?.status === 404 ? t("This careers page doesn't exist") : t("This careers page couldn't be loaded")} message={pub.error?.status === 404 ? t("Check the link, or ask the company for their current careers page.") : pub.error?.message} />;
+      }
+      company = pub.company;
+      jobs = pub.jobs;
+    }
+    const job = route.jobId ? jobs.find((j) => j.id === route.jobId) : null;
+    if (route.name === "careers") return <CareersPage company={company} jobs={jobs} />;
+    if (route.name === "job") return <JobPage company={company} job={job} />;
+    return <ApplyPage key={`${company.slug}/${route.jobId}`} company={company} job={job} onSubmitDemo={demo.submitApplication} />;
+  }
+
+  if (route.name === "welcome") {
+    if (session?.kind !== "company") return <LoginPage onSignedIn={signedIn} onTryDemo={tryDemo} notice={notice} />;
+    if (companyWs.loading && !companyWs.company) return <CareersLoading />;
+    return <WelcomePage ws={companyWs} company={companyWs.company || session.company} />;
+  }
+
+  if (route.name === "hr") {
+    if (!session) return <LoginPage onSignedIn={signedIn} onTryDemo={tryDemo} notice={notice} />;
+    return <HrApp route={route} ws={ws} session={session} onSessionChange={setSession} onSignOut={signOut} />;
+  }
+
+  return <NotFound />;
+}
+
+export default function App() {
+  return (
+    <I18nProvider>
+      <ToastProvider>
+        <Routes />
+      </ToastProvider>
+    </I18nProvider>
+  );
 }

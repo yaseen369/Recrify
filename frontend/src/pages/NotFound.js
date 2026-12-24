@@ -2,13 +2,20 @@ import React from "react";
 import { FiCompass } from "react-icons/fi";
 import { PublicLayout } from "../components/SiteLayout";
 import { EmptyState } from "../components/ui";
+import { careersPath } from "../lib/router";
+import { t } from "../lib/i18n";
 
-export default function NotFound({ title = "Page not found", message = "The page you're looking for doesn't exist or has moved." }) {
+export default function NotFound({ title, message, company }) {
+  const href = company ? `#${careersPath(company.slug)}` : "#/";
   return (
-    <PublicLayout>
+    <PublicLayout company={company} variant={company ? "careers" : "product"}>
       <div className="container narrow section">
-        <EmptyState icon={<FiCompass />} title={title} action={<a className="btn btn-primary" href="#/">See open roles</a>}>
-          {message}
+        <EmptyState
+          icon={<FiCompass />}
+          title={title || t("Page not found")}
+          action={<a className="btn btn-primary" href={href}>{company ? t("See open roles") : t("Go to the home page")}</a>}
+        >
+          {message || t("The page you're looking for doesn't exist or has moved.")}
         </EmptyState>
       </div>
     </PublicLayout>

@@ -1,11 +1,15 @@
 import React, { useState } from "react";
-import { FiAlertTriangle, FiDownload, FiMail, FiTrash2 } from "react-icons/fi";
-import { ConfirmDialog, Drawer, RichText, ScoreRing, TierBadge } from "../../components/ui";
+import {
+  FiAlertTriangle, FiCheck, FiCheckCircle, FiDownload, FiInfo, FiMail, FiMessageCircle, FiMinusCircle,
+  FiPhone, FiRotateCcw, FiStar, FiTrash2, FiXCircle,
+} from "react-icons/fi";
+import { ConfirmDialog, Drawer, RichText, ScoreRing, Spinner, StatusBadge, TierBadge } from "../../components/ui";
 import { useToast } from "../../components/Toasts";
 import { downloadDocument } from "../../lib/api";
 import { detectLikelyAiAnswer, ensureArray } from "../../lib/core";
 import { formatDate, initials } from "../../lib/jobs";
 import { languageLabel } from "../../lib/config";
+import { t } from "../../lib/i18n";
 
 export function candidateReportBody(app, job) {
   return {
@@ -21,51 +25,133 @@ export function candidateReportBody(app, job) {
     resume_score: app.resumeScore,
     interview_score: app.computedInterviewScore ?? app.interviewScore,
     weight_resume: job.weightResume,
-    weight_interview: job.weightInterview,
+    weight_interview: 1 - job.weightResume,
     interview_started_at: app.startedAt,
     interview_completed_at: app.completedAt,
   };
 }
 
-export default function CandidateDrawer({ application: app, job, rank, onClose, store }) {
+// Ready-to-send messages, written in the language the candidate interviewed in.
+export function messageTemplate(kind, app, job, companyName) {
+  const first = String(app.candidateName || "").trim().split(/\s+/)[0] || "";
+  const ar = /^ar/i.test(app.language || "");
+  if (ar) {
+    const subject = `طلبك لوظيفة ${job.title} لدى ${companyName}`;
+    const body = kind === "shortlisted"
+      ? `مرحباً ${first}،\n\nشكراً لتقديمك على وظيفة ${job.title}. يسعدنا إبلاغك بأنك انتقلت إلى المرحلة التالية، ونود تحديد موعد لمقابلة.\n\nيرجى إخبارنا بالأوقات المناسبة لك خلال الأيام القادمة.\n\nمع التحية،\n${companyName}`
+      : kind === "hired"
+        ? `مرحباً ${first}،\n\nيسعدنا أن نقدم لك عرضاً لوظيفة ${job.title}. سنتواصل معك قريباً بتفاصيل العرض والخطوات التالية.\n\nمع التحية،\n${companyName}`
+        : `مرحباً ${first}،\n\nشكراً لاهتمامك بوظيفة ${job.title} وللوقت الذي خصصته للتقديم. بعد مراجعة دقيقة، قررنا المضي قدماً مع مرشحين آخرين لهذه الوظيفة.\n\nنتمنى لك التوفيق، ونرحب بتقديمك على وظائفنا القادمة.\n\nمع التحية،\n${companyName}`;
+    return { subject, body };
+  }
+  const subject = `Your application for ${job.title} at ${companyName}`;
+  const body = kind === "shortlisted"
+    ? `Hi ${first},\n\nThank you for applying for the ${job.title} role. We're pleased to let you know you've moved to the next stage, and we'd like to arrange an interview.\n\nPlease reply with a few times that suit you over the coming days.\n\nBest regards,\n${companyName}`
+    : kind === "hired"
+      ? `Hi ${first},\n\nWe're delighted to offer you the ${job.title} role. We'll be in touch shortly with the details of the offer and next steps.\n\nBest regards,\n${companyName}`
+      : `Hi ${first},\n\nThank you for your interest in the ${job.title} role and for the time you put into your application. After careful review, we've decided to move forward with other candidates for this position.\n\nWe wish you the very best, and you're welcome to apply for future roles with us.\n\nBest regards,\n${companyName}`;
+  return { subject, body };
+}
+
+function whatsappLink(phone, text) {
+  const digits = String(phone || "").replace(/[^\d]/g, "");
+  if (digits.length < 8) return "";
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+}
+
+const MET_ICON = { yes: <FiCheckCircle />, partly: <FiMinusCircle />, no: <FiXCircle /> };
+
+export default function CandidateDrawer({ application: app, job, rank, onClose, ws, companyName }) {
   const toast = useToast();
   const [downloading, setDownloading] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [tab, setTab] = useState("summary");
+  const [notes, setNotes] = useState(app?.notes || "");
+  const [savingNotes, setSavingNotes] = useState(false);
+  const [deciding, setDeciding] = useState("");
   if (!app || !job) return null;
+  const company = companyName || ws?.company?.name || t("Our team");
+  const status = app.status || "new";
 
   async function download() {
     setDownloading(true);
     try {
       const name = await downloadDocument("/generate_summary_document", candidateReportBody(app, job), "candidate_report.docx");
-      toast.success(`Saved ${name}`, { title: "Report downloaded" });
+      toast.success(t("Saved {name}", { name }), { title: t("Report downloaded") });
     } catch (e) {
-      toast.error(e.message, { title: "Download failed" });
+      toast.error(e.message, { title: t("Download failed") });
     } finally {
       setDownloading(false);
     }
   }
 
-  function remove() {
-    store.setApplications((prev) => prev.filter((a) => a.id !== app.id));
-    setConfirmRemove(false);
-    toast.success(`${app.candidateName} was removed from ${job.title}.`);
-    onClose();
+  async function decide(next) {
+    setDeciding(next);
+    try {
+      await ws.actions.updateApplication(app.id, { status: next });
+      const msg = {
+        shortlisted: t("{name} is shortlisted.", { name: app.candidateName }),
+        rejected: t("{name} is marked as not moving forward.", { name: app.candidateName }),
+        hired: t("{name} is marked as hired.", { name: app.candidateName }),
+        new: t("{name} is back to new.", { name: app.candidateName }),
+      }[next];
+      toast.success(msg);
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setDeciding("");
+    }
+  }
+
+  async function saveNotes() {
+    setSavingNotes(true);
+    try {
+      await ws.actions.updateApplication(app.id, { notes });
+      toast.success(t("Note saved."));
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setSavingNotes(false);
+    }
+  }
+
+  async function remove() {
+    setRemoving(true);
+    try {
+      await ws.actions.deleteApplication(app.id);
+      setConfirmRemove(false);
+      toast.success(t("{name} was removed from {title}.", { name: app.candidateName, title: job.title }));
+      onClose();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setRemoving(false);
+    }
   }
 
   const ats = app.ats || {};
   const qas = ensureArray(app.interviews);
+  const reqs = ensureArray(ats.requirements);
+  const final = app.computedFinalScore ?? app.finalScore ?? 0;
+  const interviewScore = app.computedInterviewScore ?? app.interviewScore ?? 0;
+  const wr = Math.round((job.weightResume ?? 0.6) * 100);
+  const msgKind = status === "new" ? "" : status;
+  const msg = msgKind ? messageTemplate(msgKind, app, job, company) : null;
+  const mailHref = msg && app.candidateEmail ? `mailto:${app.candidateEmail}?subject=${encodeURIComponent(msg.subject)}&body=${encodeURIComponent(msg.body)}` : "";
+  const waHref = msg && app.candidatePhone ? whatsappLink(app.candidatePhone, msg.body) : "";
+  const summaryText = ats.summary || ats.qualification_assessment;
 
   return (
     <Drawer
       open
       onClose={onClose}
-      title="Candidate"
+      title={t("Candidate")}
       footer={(
         <>
-          <button className="btn btn-ghost danger-text" onClick={() => setConfirmRemove(true)}><FiTrash2 /> Remove</button>
-          <button className="btn btn-primary" onClick={download} disabled={downloading}>
-            <FiDownload /> {downloading ? "Preparing report…" : "Download report (Word)"}
+          <button className="btn btn-ghost danger-text" onClick={() => setConfirmRemove(true)}><FiTrash2 /> {t("Remove")}</button>
+          <button className="btn btn-secondary" onClick={download} disabled={downloading}>
+            <FiDownload /> {downloading ? t("Preparing report…") : t("Download report (Word)")}
           </button>
         </>
       )}
@@ -73,61 +159,108 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
       <div className="cand-head">
         <span className="avatar avatar-lg" aria-hidden="true">{initials(app.candidateName)}</span>
         <div>
-          <h3>{app.candidateName}</h3>
-          {app.candidateEmail && <a className="muted small" href={`mailto:${app.candidateEmail}`}><FiMail /> {app.candidateEmail}</a>}
-          <div className="muted small">{job.title}{rank ? ` · Ranked #${rank}` : ""} · Applied {formatDate(app.completedAt || app.createdAt)}{app.language ? ` · ${languageLabel(app.language)}` : ""}</div>
+          <h3 dir="auto">{app.candidateName} <StatusBadge status={status} /></h3>
+          <div className="contact-row">
+            {app.candidateEmail && <a className="muted small ltr-inline" href={`mailto:${app.candidateEmail}`}><FiMail /> {app.candidateEmail}</a>}
+            {app.candidatePhone && <a className="muted small ltr-inline" href={`tel:${app.candidatePhone.replace(/\s+/g, "")}`}><FiPhone /> {app.candidatePhone}</a>}
+          </div>
+          <div className="muted small">
+            {job.title}{rank ? ` · ${t("Ranked #{n}", { n: rank })}` : ""} · {t("Applied {date}", { date: formatDate(app.completedAt || app.createdAt) })}{app.language ? ` · ${languageLabel(app.language)}` : ""}
+          </div>
         </div>
       </div>
+
+      <div className="decision-bar" role="group" aria-label={t("Your decision")}>
+        <button className={`btn btn-sm ${status === "shortlisted" ? "btn-primary" : "btn-secondary"}`} onClick={() => decide("shortlisted")} disabled={Boolean(deciding) || status === "shortlisted"}>
+          {deciding === "shortlisted" ? <Spinner /> : <FiStar />} {t("Shortlist")}
+        </button>
+        <button className={`btn btn-sm ${status === "hired" ? "btn-success" : "btn-secondary"}`} onClick={() => decide("hired")} disabled={Boolean(deciding) || status === "hired"}>
+          {deciding === "hired" ? <Spinner /> : <FiCheck />} {t("Hired")}
+        </button>
+        <button className={`btn btn-sm ${status === "rejected" ? "btn-danger" : "btn-secondary"}`} onClick={() => decide("rejected")} disabled={Boolean(deciding) || status === "rejected"}>
+          {deciding === "rejected" ? <Spinner /> : <FiXCircle />} {t("Not moving forward")}
+        </button>
+        {status !== "new" && (
+          <button className="btn btn-ghost btn-sm" onClick={() => decide("new")} disabled={Boolean(deciding)}><FiRotateCcw /> {t("Undo")}</button>
+        )}
+      </div>
+      {msg && (mailHref || waHref) && (
+        <div className="message-row">
+          <span className="small muted">{t("Let the candidate know:")}</span>
+          {mailHref && <a className="btn btn-ghost btn-sm" href={mailHref}><FiMail /> {t("Email")}</a>}
+          {waHref && <a className="btn btn-ghost btn-sm" href={waHref} target="_blank" rel="noreferrer noopener"><FiMessageCircle /> {t("WhatsApp")}</a>}
+        </div>
+      )}
 
       <div className="score-panel">
         <div className="score-main">
-          <ScoreRing score={app.computedFinalScore ?? app.finalScore} size={84} label="Final score" />
+          <ScoreRing score={final} size={84} label={t("Final score")} />
           <div>
-            <span className="small muted">Final score</span>
-            <TierBadge score={app.computedFinalScore ?? app.finalScore} />
+            <span className="small muted">{t("Final score")}</span>
+            <TierBadge score={final} />
           </div>
         </div>
         <div className="score-parts">
-          <div><span className="muted small">Resume ({Math.round(job.weightResume * 100)}%)</span><strong>{Math.round(app.resumeScore ?? 0)}</strong></div>
-          <div><span className="muted small">Interview ({Math.round(job.weightInterview * 100)}%)</span><strong>{Math.round(app.computedInterviewScore ?? app.interviewScore ?? 0)}</strong></div>
+          <div><span className="muted small">{t("Resume ({w}%)", { w: wr })}</span><strong>{Math.round(app.resumeScore ?? 0)}</strong></div>
+          <div><span className="muted small">{t("Interview ({w}%)", { w: 100 - wr })}</span><strong>{Math.round(interviewScore)}</strong></div>
         </div>
       </div>
+      <p className="formula small muted ltr-inline">
+        {t("How it's worked out: resume {r} × {wr}% + interview {i} × {wi}% = {f}", { r: Math.round(app.resumeScore ?? 0), wr, i: Math.round(interviewScore), wi: 100 - wr, f: final })}
+      </p>
 
       <div className="tabs" role="tablist">
-        {[["summary", "Summary"], ["interview", `Interview (${qas.length})`], ["resume", "Resume"]].map(([key, label]) => (
-          <button key={key} role="tab" aria-selected={tab === key} className={`tab ${tab === key ? "is-active" : ""}`} onClick={() => setTab(key)}>{label}</button>
+        {[["summary", t("Why this score")], ["interview", t("Interview ({n})", { n: qas.length })], ["resume", t("Resume")], ["notes", t("Notes")]].map(([key, label]) => (
+          <button key={key} role="tab" aria-selected={tab === key} className={`tab ${tab === key ? "is-active" : ""}`} onClick={() => setTab(key)}>{label}{key === "notes" && app.notes ? " •" : ""}</button>
         ))}
       </div>
 
       {tab === "summary" && (
         <div className="stack">
-          {ats.qualification_assessment && (
+          <div className="ai-note small"><FiInfo aria-hidden="true" /> {t("These are AI suggestions to help you review. Check the evidence; your team makes the decision.")}</div>
+          {summaryText && (
             <section>
-              <h4>Resume assessment</h4>
-              <p>{ats.qualification_assessment}</p>
+              <h4>{t("Resume assessment")}</h4>
+              <p dir="auto">{summaryText}</p>
+            </section>
+          )}
+          {reqs.length > 0 && (
+            <section>
+              <h4>{t("Requirements")}</h4>
+              <ul className="req-list">
+                {reqs.map((r, i) => (
+                  <li key={i} className={`req req-${r.met}`}>
+                    <span className="req-icon" aria-label={{ yes: t("Met"), partly: t("Partly met"), no: t("Not shown") }[r.met]}>{MET_ICON[r.met] || MET_ICON.no}</span>
+                    <div>
+                      <strong dir="auto">{r.requirement}</strong>
+                      {r.evidence ? <q dir="auto">{r.evidence}</q> : <span className="muted small">{t("No evidence found in the resume.")}</span>}
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </section>
           )}
           <div className="grid-2 tight">
             <section>
-              <h4>Strengths</h4>
-              {ensureArray(ats.strengths).length ? <ul className="plain-list good">{ensureArray(ats.strengths).map((s, i) => <li key={i}>{String(s)}</li>)}</ul> : <p className="muted">—</p>}
+              <h4>{t("Strengths")}</h4>
+              {ensureArray(ats.strengths).length ? <ul className="plain-list good">{ensureArray(ats.strengths).map((s, i) => <li key={i} dir="auto">{String(s)}</li>)}</ul> : <p className="muted">—</p>}
             </section>
             <section>
-              <h4>Gaps</h4>
-              {ensureArray(ats.weaknesses).length ? <ul className="plain-list warn">{ensureArray(ats.weaknesses).map((s, i) => <li key={i}>{String(s)}</li>)}</ul> : <p className="muted">—</p>}
+              <h4>{t("Gaps")}</h4>
+              {ensureArray(ats.weaknesses).length ? <ul className="plain-list warn">{ensureArray(ats.weaknesses).map((s, i) => <li key={i} dir="auto">{String(s)}</li>)}</ul> : <p className="muted">—</p>}
             </section>
           </div>
           {(ensureArray(ats.keywords_matched).length > 0 || ensureArray(ats.keywords_missing).length > 0) && (
             <section>
-              <h4>Keywords</h4>
+              <h4>{t("Keywords")}</h4>
               <div className="chips">
                 {ensureArray(ats.keywords_matched).map((k, i) => <span key={`m${i}`} className="chip chip-good">{String(k)}</span>)}
-                {ensureArray(ats.keywords_missing).map((k, i) => <span key={`x${i}`} className="chip chip-missing" title="Missing from resume">{String(k)}</span>)}
+                {ensureArray(ats.keywords_missing).map((k, i) => <span key={`x${i}`} className="chip chip-missing" title={t("Missing from resume")}>{String(k)}</span>)}
               </div>
             </section>
           )}
           <section>
-            <h4>Interview summary</h4>
+            <h4>{t("Interview summary")}</h4>
             <RichText text={app.interviewSummary} />
           </section>
         </div>
@@ -135,15 +268,21 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
 
       {tab === "interview" && (
         <ol className="qa-list">
-          {qas.length === 0 && <p className="muted">No interview answers recorded.</p>}
+          {qas.length === 0 && <p className="muted">{t("No interview answers recorded.")}</p>}
           {qas.map((qa, i) => {
             const ai = detectLikelyAiAnswer(qa.answer);
+            const hasScore = qa.score !== undefined && qa.score !== null && Number.isFinite(Number(qa.score));
             return (
               <li key={i} className="qa-card">
-                <div className="qa-q"><span className="qa-num">Q{i + 1}</span>{qa.question}</div>
-                <div className="qa-a">{qa.answer || <span className="muted">No answer</span>}</div>
-                {ai.detected && <div className="qa-flag"><FiAlertTriangle /> This answer reads like AI-generated text ({ai.reasons.slice(0, 2).join(", ")}).</div>}
-                {qa.feedback && <div className="qa-f"><span className="small muted">Interviewer notes</span>{qa.feedback}</div>}
+                <div className="qa-q">
+                  <span className="qa-num">{t("Q{n}", { n: i + 1 })}</span>
+                  <span dir="auto">{qa.question}</span>
+                  {hasScore && <span className={`qa-score tier-${Number(qa.score) >= 75 ? "strong" : Number(qa.score) >= 50 ? "fair" : "low"}`}>{Math.round(Number(qa.score))}</span>}
+                </div>
+                <div className="qa-a" dir="auto">{qa.answer || <span className="muted">{t("No answer")}</span>}</div>
+                {qa.reason && <div className="qa-reason small" dir="auto"><strong>{t("Why this score:")}</strong> {qa.reason}</div>}
+                {ai.detected && <div className="qa-flag"><FiAlertTriangle /> {t("This answer reads like AI-generated text.")}</div>}
+                {qa.feedback && <div className="qa-f"><span className="small muted">{t("Interviewer notes")}</span><span dir="auto">{qa.feedback}</span></div>}
               </li>
             );
           })}
@@ -151,14 +290,26 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
       )}
 
       {tab === "resume" && (
-        <div className="resume-text">{app.resumeExtracted || <span className="muted">No resume text available.</span>}</div>
+        <div className="resume-text" dir="auto">{app.resumeExtracted || <span className="muted">{t("No resume text available.")}</span>}</div>
+      )}
+
+      {tab === "notes" && (
+        <div className="stack">
+          <label className="small muted" htmlFor="cand-notes">{t("Private notes for your team. Candidates never see these.")}</label>
+          <textarea id="cand-notes" className="textarea" dir="auto" rows={7} value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={5000}
+            placeholder={t("e.g. Strong on databases. Call on Sunday to arrange a second interview.")} />
+          <div className="form-actions end">
+            <button className="btn btn-primary" onClick={saveNotes} disabled={savingNotes || notes === (app.notes || "")}>{savingNotes ? <Spinner /> : t("Save note")}</button>
+          </div>
+        </div>
       )}
 
       <ConfirmDialog
         open={confirmRemove}
-        title="Remove this candidate?"
-        message={`${app.candidateName}'s application for ${job.title} will be deleted. This can't be undone.`}
-        confirmLabel="Remove candidate"
+        busy={removing}
+        title={t("Remove this candidate?")}
+        message={t("{name}'s application for {title} will be deleted. This can't be undone.", { name: app.candidateName, title: job.title })}
+        confirmLabel={t("Remove candidate")}
         onConfirm={remove}
         onCancel={() => setConfirmRemove(false)}
       />

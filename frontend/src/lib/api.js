@@ -1,4 +1,5 @@
 import { API_BASE } from "./config";
+import { t } from "./i18n";
 
 export class ApiError extends Error {
   constructor(message, { status = 0, detail = "" } = {}) {
@@ -27,17 +28,70 @@ async function readErrorDetail(res) {
 // Turns a backend problem into a sentence a person can act on.
 export function friendlyUploadError(status, detail) {
   const d = String(detail || "");
-  if (status === 413) return d || "This file is too large. Please upload a smaller resume.";
+  if (status === 413) return t("This file is too large. Please upload a resume under 5 MB.");
+  if (status === 429) return t("Too many attempts from your network. Please wait a while and try again.");
   if (status === 400) {
-    if (/unsupported file type/i.test(d)) return "Please upload your resume as a PDF, Word (.docx) or text (.txt) file.";
-    if (/could not extract text/i.test(d)) return "We couldn't read any text in this file. If it's a scanned image, please upload a PDF or Word file with selectable text.";
-    return d || "This file couldn't be processed. Please try a different file.";
+    if (/unsupported file type/i.test(d)) return t("Please upload your resume as a PDF, Word (.docx) or text (.txt) file.");
+    if (/could not extract text/i.test(d)) return t("We couldn't read any text in this file. If it's a scanned image, please upload a PDF or Word file with selectable text.");
+    return t("This file couldn't be processed. Please try a different file.");
   }
-  if (status === 503) return "Resume analysis is temporarily unavailable. Please try again later.";
-  if (status === 504) return "Resume analysis took too long. Please try again.";
-  if (/not valid JSON/i.test(d)) return "The analysis didn't come back in the expected format. Please try again.";
-  return "We couldn't analyze your resume right now. Please try again in a moment.";
+  if (status === 503) return t("Resume analysis is temporarily unavailable. Please try again later.");
+  if (status === 504) return t("Resume analysis took too long. Please try again.");
+  if (/not valid JSON/i.test(d)) return t("The analysis didn't come back in the expected format. Please try again.");
+  return t("We couldn't analyze your resume right now. Please try again in a moment.");
 }
+
+const OFFLINE = () => t("We couldn't reach the Recrify service. Check your internet connection and try again.");
+
+// JSON requests to the Recrify API. Throws ApiError with a message people can read.
+export async function apiRequest(path, { method = "GET", body, token } = {}) {
+  const headers = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let res;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new ApiError(OFFLINE(), { status: 0 });
+  }
+  if (!res.ok) {
+    const detail = await readErrorDetail(res);
+    let message = detail;
+    if (res.status === 404 && /Not Found/i.test(detail)) message = t("This part of Recrify isn't available on the server yet.");
+    else if (res.status === 422) message = t("Some details aren't valid. Please check the form.");
+    else if (res.status >= 500) message = t("Something went wrong on our side. Please try again.");
+    throw new ApiError(t(message || "Something went wrong. Please try again."), { status: res.status, detail });
+  }
+  try {
+    return await res.json();
+  } catch {
+    return {};
+  }
+}
+
+export const accountApi = {
+  signup: (body) => apiRequest("/api/auth/signup", { method: "POST", body }),
+  login: (body) => apiRequest("/api/auth/login", { method: "POST", body }),
+  workspace: (token) => apiRequest("/api/workspace", { token }),
+  updateCompany: (token, body) => apiRequest("/api/me", { method: "PATCH", token, body }),
+  changePassword: (token, body) => apiRequest("/api/me/password", { method: "POST", token, body }),
+  deleteAccount: (token, body) => apiRequest("/api/me/delete", { method: "POST", token, body }),
+  createJob: (token, body) => apiRequest("/api/jobs", { method: "POST", token, body }),
+  updateJob: (token, id, body) => apiRequest(`/api/jobs/${encodeURIComponent(id)}`, { method: "PATCH", token, body }),
+  deleteJob: (token, id) => apiRequest(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE", token }),
+  deleteJobApplications: (token, id) => apiRequest(`/api/jobs/${encodeURIComponent(id)}/applications`, { method: "DELETE", token }),
+  updateApplication: (token, id, body) => apiRequest(`/api/applications/${encodeURIComponent(id)}`, { method: "PATCH", token, body }),
+  deleteApplication: (token, id) => apiRequest(`/api/applications/${encodeURIComponent(id)}`, { method: "DELETE", token }),
+  addSourced: (token, body) => apiRequest("/api/sourced", { method: "POST", token, body }),
+  updateSourced: (token, id, body) => apiRequest(`/api/sourced/${encodeURIComponent(id)}`, { method: "PATCH", token, body }),
+  deleteSourced: (token, id) => apiRequest(`/api/sourced/${encodeURIComponent(id)}`, { method: "DELETE", token }),
+};
+
+export const publicApi = {
+  company: (slug) => apiRequest(`/api/public/companies/${encodeURIComponent(slug)}`),
+  apply: (slug, jobId, body) => apiRequest(`/api/public/companies/${encodeURIComponent(slug)}/jobs/${encodeURIComponent(jobId)}/applications`, { method: "POST", body }),
+  status: (code) => apiRequest(`/api/public/applications/${encodeURIComponent(code)}`),
+};
 
 export async function pingBackend() {
   try {
@@ -59,7 +113,7 @@ export async function uploadResume({ file, job, language }) {
   try {
     res = await fetch(`${API_BASE}/upload_resume`, { method: "POST", body: fd });
   } catch {
-    throw new ApiError("We couldn't reach the Recrify service. Check your internet connection and try again.", { status: 0 });
+    throw new ApiError(OFFLINE(), { status: 0 });
   }
   if (!res.ok) {
     const detail = await readErrorDetail(res);
@@ -83,11 +137,11 @@ export async function downloadDocument(path, body, fallbackName) {
       body: JSON.stringify(body),
     });
   } catch {
-    throw new ApiError("We couldn't reach the Recrify service. Check your internet connection and try again.");
+    throw new ApiError(OFFLINE());
   }
   if (!res.ok) {
     const detail = await readErrorDetail(res);
-    throw new ApiError("The report couldn't be generated. Please try again.", { status: res.status, detail });
+    throw new ApiError(t("The report couldn't be generated. Please try again."), { status: res.status, detail });
   }
   const blob = await res.blob();
   const filename = filenameFrom(res, fallbackName);

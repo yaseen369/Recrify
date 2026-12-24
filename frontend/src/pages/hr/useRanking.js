@@ -1,15 +1,24 @@
 import { useMemo } from "react";
-import { computeFinalScore, questionLimitFromJob, safeInterviewScoreFromAnswers, scoreFromInterview } from "../../lib/core";
+import { clamp, computeFinalScore, ensureArray, questionLimitFromJob, safeInterviewScoreFromAnswers, scoreFromInterview } from "../../lib/core";
 
-// Same ranking maths as the original dashboard.
+// Interview score: the average of the AI's score for each answer when every answer has one,
+// otherwise the older estimate (used by the sample data and older applications).
+export function interviewScoreOf(app, job) {
+  const qas = ensureArray(app.interviews);
+  if (qas.length && qas.every((q) => q && q.score !== undefined && q.score !== null && Number.isFinite(Number(q.score)))) {
+    return clamp(Math.round(qas.reduce((s, q) => s + Number(q.score), 0) / qas.length), 0, 100);
+  }
+  return safeInterviewScoreFromAnswers(qas) ?? scoreFromInterview(qas, questionLimitFromJob(job));
+}
+
 export function rankApplications(applications, job) {
   if (!job) return [];
   return applications
     .filter((a) => a.jobId === job.id)
     .map((a) => {
-      const computedInterviewScore = safeInterviewScoreFromAnswers(a.interviews) ?? scoreFromInterview(a.interviews, questionLimitFromJob(job));
-      const computedFinalScore = computeFinalScore(a.resumeScore, computedInterviewScore, job);
-      return { ...a, computedInterviewScore, computedFinalScore: computedFinalScore ?? a.finalScore ?? 0 };
+      const computedInterviewScore = interviewScoreOf(a, job);
+      const computedFinalScore = computeFinalScore(a.resumeScore, computedInterviewScore, { weightResume: job.weightResume, weightInterview: 1 - job.weightResume });
+      return { ...a, status: a.status || "new", computedInterviewScore, computedFinalScore: computedFinalScore ?? a.finalScore ?? 0 };
     })
     .sort((a, b) => (b.computedFinalScore || 0) - (a.computedFinalScore || 0));
 }
@@ -22,6 +31,5 @@ export function rankAll(applications, jobs) {
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const out = [];
   for (const job of jobs) out.push(...rankApplications(applications, job).map((a, i) => ({ ...a, rank: i + 1, job })));
-  // Applications whose job was removed are not shown.
   return out.filter((a) => byId.has(a.jobId));
 }

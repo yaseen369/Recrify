@@ -1,10 +1,11 @@
 import React, { useEffect, useRef } from "react";
-import { FiCheck, FiX } from "react-icons/fi";
+import { FiCheck, FiCopy, FiX } from "react-icons/fi";
 import { scoreTier } from "../lib/jobs";
+import { t } from "../lib/i18n";
 
 export function Logo({ onClick, subtitle }) {
   return (
-    <button type="button" className="logo" onClick={onClick} aria-label="Recrify home">
+    <button type="button" className="logo" onClick={onClick} aria-label={t("Recrify home")}>
       <span className="logo-mark" aria-hidden="true">
         <svg viewBox="0 0 32 32" width="32" height="32">
           <rect width="32" height="32" rx="9" fill="currentColor" />
@@ -51,7 +52,7 @@ export function Modal({ open, onClose, title, description, children, footer, siz
             <h2 id={titleId}>{title}</h2>
             {description && <p className="muted">{description}</p>}
           </div>
-          <button className="icon-btn" aria-label="Close" onClick={onClose}><FiX /></button>
+          <button className="icon-btn" aria-label={t("Close")} onClick={onClose}><FiX /></button>
         </div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
@@ -60,7 +61,7 @@ export function Modal({ open, onClose, title, description, children, footer, siz
   );
 }
 
-export function ConfirmDialog({ open, title, message, confirmLabel = "Confirm", tone = "danger", onConfirm, onCancel }) {
+export function ConfirmDialog({ open, title, message, confirmLabel, tone = "danger", onConfirm, onCancel, busy = false }) {
   return (
     <Modal
       open={open}
@@ -70,8 +71,8 @@ export function ConfirmDialog({ open, title, message, confirmLabel = "Confirm", 
       labelledBy="confirm-title"
       footer={(
         <>
-          <button className="btn btn-ghost" onClick={onCancel}>Cancel</button>
-          <button className={`btn ${tone === "danger" ? "btn-danger" : "btn-primary"}`} onClick={onConfirm}>{confirmLabel}</button>
+          <button className="btn btn-ghost" onClick={onCancel} disabled={busy}>{t("Cancel")}</button>
+          <button className={`btn ${tone === "danger" ? "btn-danger" : "btn-primary"}`} onClick={onConfirm} disabled={busy}>{busy ? <Spinner /> : (confirmLabel || t("Confirm"))}</button>
         </>
       )}
     >
@@ -93,7 +94,7 @@ export function Drawer({ open, onClose, title, children, footer }) {
       <aside className="drawer" role="dialog" aria-modal="true" aria-label={title}>
         <div className="drawer-head">
           <h2>{title}</h2>
-          <button className="icon-btn" aria-label="Close" onClick={onClose}><FiX /></button>
+          <button className="icon-btn" aria-label={t("Close")} onClick={onClose}><FiX /></button>
         </div>
         <div className="drawer-body">{children}</div>
         {footer && <div className="drawer-foot">{footer}</div>}
@@ -107,7 +108,7 @@ export function ScoreRing({ score, size = 64, label }) {
   const tier = scoreTier(s);
   const r = 15.9155;
   return (
-    <div className={`score-ring tier-${tier.key}`} style={{ width: size, height: size }} aria-label={`${label || "Score"} ${s} out of 100`} role="img">
+    <div className={`score-ring tier-${tier.key}`} style={{ width: size, height: size }} aria-label={t("{label} {score} out of 100", { label: label || t("Score"), score: s })} role="img">
       <svg viewBox="0 0 36 36">
         <circle className="ring-bg" cx="18" cy="18" r={r} />
         <circle className="ring-fg" cx="18" cy="18" r={r} strokeDasharray={`${s} ${100 - s}`} strokeDashoffset="25" />
@@ -123,7 +124,7 @@ export function ScoreBar({ score, label }) {
   return (
     <div className="score-bar-wrap">
       {label && <span className="score-bar-label">{label}</span>}
-      <div className={`score-bar tier-${tier.key}`} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={s} aria-label={label || "Score"}>
+      <div className={`score-bar tier-${tier.key}`} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={s} aria-label={label || t("Score")}>
         <span style={{ width: `${s}%` }} />
       </div>
       <span className="score-bar-value">{s}</span>
@@ -149,7 +150,7 @@ export function EmptyState({ icon, title, children, action }) {
 
 export function Stepper({ steps, current }) {
   return (
-    <ol className="stepper" aria-label="Application progress">
+    <ol className="stepper" aria-label={t("Application progress")}>
       {steps.map((label, idx) => {
         const state = idx < current ? "done" : idx === current ? "current" : "todo";
         return (
@@ -169,7 +170,7 @@ export function Field({ label, htmlFor, hint, error, children, optional }) {
       {label && (
         <label htmlFor={htmlFor}>
           {label}
-          {optional && <span className="optional"> (optional)</span>}
+          {optional && <span className="optional"> {t("(optional)")}</span>}
         </label>
       )}
       {children}
@@ -207,4 +208,45 @@ export function RichText({ text }) {
     return <p key={b.key}>{renderInline(b.text, b.key)}</p>;
   });
   return <div className="rich-text">{out.length ? out : <p className="muted">—</p>}</div>;
+}
+
+export function StatusBadge({ status }) {
+  const map = {
+    new: { cls: "badge-neutral", label: t("New") },
+    shortlisted: { cls: "badge-strong", label: t("Shortlisted") },
+    rejected: { cls: "badge-low", label: t("Rejected") },
+    hired: { cls: "badge-hired", label: t("Hired") },
+  };
+  const m = map[status] || map.new;
+  return <span className={`badge ${m.cls}`}>{m.label}</span>;
+}
+
+export function CopyButton({ text, label, className = "btn btn-secondary btn-sm", onCopied }) {
+  const [done, setDone] = React.useState(false);
+  async function copy() {
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    if (ok) {
+      setDone(true);
+      onCopied?.();
+      setTimeout(() => setDone(false), 1800);
+    }
+  }
+  return (
+    <button type="button" className={className} onClick={copy}>
+      {done ? <><FiCheck /> {t("Copied")}</> : <><FiCopy /> {label || t("Copy")}</>}
+    </button>
+  );
 }

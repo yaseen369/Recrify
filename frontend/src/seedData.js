@@ -1,4 +1,5 @@
-const now = new Date().toISOString();
+// Sample roles show as posted a few days ago (not "just now").
+const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
 
 export const SEEDED_JOBS = [
   {
@@ -39,7 +40,7 @@ Preferred:
     questionCount: 4,
     weightResume: 0.6,
     weightInterview: 0.4,
-    createdAt: now,
+    createdAt: daysAgo(3),
   },
   {
     id: "seed_civil_engineer_onsite",
@@ -78,7 +79,7 @@ Preferred:
     questionCount: 4,
     weightResume: 0.6,
     weightInterview: 0.4,
-    createdAt: now,
+    createdAt: daysAgo(6),
   },
   {
     id: "seed_electronics_engineer",
@@ -116,7 +117,7 @@ Preferred:
     questionCount: 4,
     weightResume: 0.6,
     weightInterview: 0.4,
-    createdAt: now,
+    createdAt: daysAgo(10),
   },
 ];
 
@@ -302,7 +303,20 @@ function buildInterviews(candidate) {
       : isMedium
         ? "Partially relevant answer. The candidate shows some transferable experience but needs more role-specific depth."
         : "Weak answer. The candidate did not demonstrate enough direct experience for this responsibility.",
+    score: candidate.interviewScore,
+    reason: isStrong
+      ? "Specific, relevant example with a clear result."
+      : isMedium
+        ? "Relevant but missing role-specific detail."
+        : "Little direct experience shown for this question.",
   }));
+}
+
+// A short line from the resume that mentions the skill, used as evidence in the sample data.
+function evidenceFor(resume, keyword) {
+  const lines = String(resume || "").split(/\n|\.\s/).map((l) => l.trim()).filter(Boolean);
+  const hit = lines.find((l) => l.toLowerCase().includes(String(keyword).toLowerCase()));
+  return hit ? (hit.length > 160 ? `${hit.slice(0, 157)}…` : hit) : "";
 }
 
 export const SEEDED_APPLICATIONS = candidates.map((candidate, index) => {
@@ -317,8 +331,16 @@ export const SEEDED_APPLICATIONS = candidates.map((candidate, index) => {
     resumeScore: candidate.resumeScore,
     interviewScore: candidate.interviewScore,
     finalScore: candidate.finalScore,
+    candidatePhone: "",
+    status: candidate.finalScore >= 80 ? "shortlisted" : "new",
+    notes: "",
     ats: {
       match_score: candidate.resumeScore,
+      summary: `${candidate.name} meets ${candidate.matched.length} of the ${candidate.matched.length + candidate.missing.length} key skills checked for this role.`,
+      requirements: [
+        ...candidate.matched.slice(0, 4).map((k) => ({ requirement: k, met: "yes", evidence: evidenceFor(candidate.resume, k) })),
+        ...candidate.missing.slice(0, 3).map((k) => ({ requirement: k, met: "no", evidence: "" })),
+      ],
       qualification_assessment: `${candidate.name} has a ${candidate.resumeScore >= 75 ? "strong" : candidate.resumeScore >= 50 ? "partial" : "low"} match for the ${job.title} role based on the supplied CV.`,
       strengths: candidate.strengths,
       weaknesses: candidate.weaknesses,

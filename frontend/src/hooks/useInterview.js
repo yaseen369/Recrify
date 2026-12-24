@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { WS_URL } from "../lib/config";
 import { blobToDataUrl, estimateQuestionTimeSec } from "../lib/core";
+import { t } from "../lib/i18n";
 
 const NO_SPEECH_RE = /no discernible speech/i;
+// A tiny silent sound used to allow audio playback on phones.
+const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 export const TIMEOUT_ANSWER = "No answer submitted before the timer ended.";
 
 /*
@@ -16,7 +19,32 @@ export const TIMEOUT_ANSWER = "No answer submitted before the timer ended.";
     finishing   last answer sent, waiting for the summary
     complete    interview finished
 */
-export function useInterview({ job, language, resumeText, answerMode, readAloud }) {
+// Picks the most natural-sounding voice the browser has for a language
+// (Edge's "Natural" voices, Google voices, Apple's enhanced voices).
+export function pickBrowserVoice(lang, voices) {
+  const list = voices || (typeof window !== "undefined" && window.speechSynthesis?.getVoices?.()) || [];
+  const want = String(lang || "en-US").toLowerCase().replace("_", "-");
+  const base = want.split("-")[0];
+  let best = null;
+  let bestScore = -Infinity;
+  for (const v of list) {
+    const vl = String(v.lang || "").toLowerCase().replace("_", "-");
+    if (!vl.startsWith(base)) continue;
+    const name = String(v.name || "");
+    let score = 0;
+    if (vl === want) score += 3;
+    if (/natural|neural/i.test(name)) score += 8;
+    if (/online/i.test(name)) score += 3;
+    if (/google/i.test(name)) score += 4;
+    if (/premium|enhanced|siri/i.test(name)) score += 5;
+    if (/compact|espeak|robot/i.test(name)) score -= 6;
+    if (v.localService === false) score += 1;
+    if (score > bestScore) { best = v; bestScore = score; }
+  }
+  return best;
+}
+
+export function useInterview({ job, language, resumeText, readAloud = true }) {
   const [phase, setPhase] = useState("idle");
   const [interviews, setInterviews] = useState([]); // { question, answer, feedback }
   const [currentAnswer, setCurrentAnswer] = useState("");
@@ -30,6 +58,8 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
   const [speechNote, setSpeechNote] = useState("");
   const [error, setError] = useState(null); // { message, canRetry, restart }
   const [startedAt, setStartedAt] = useState("");
+  const [result, setResult] = useState(null); // { answers, score, summary, token } from the server
+  const [naturalVoice, setNaturalVoice] = useState(false);
 
   const wsRef = useRef(null);
   const lastQuestionRef = useRef("");
@@ -42,12 +72,25 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
   const sendAudioRef = useRef(false);
   const readingCancelledRef = useRef(false);
   const phaseRef = useRef("idle");
-  const settingsRef = useRef({ answerMode, readAloud, language });
+  const settingsRef = useRef({ readAloud, language });
+  const audioRef = useRef(null);
+  const audioByQuestionRef = useRef(new Map());
+  const naturalRef = useRef(false);
+  const waitingAudioRef = useRef({ question: "", timer: null });
   const intentionalCloseRef = useRef(false);
 
   useEffect(() => { currentAnswerRef.current = currentAnswer; }, [currentAnswer]);
   useEffect(() => { phaseRef.current = phase; }, [phase]);
-  useEffect(() => { settingsRef.current = { answerMode, readAloud, language }; }, [answerMode, readAloud, language]);
+  useEffect(() => { settingsRef.current = { readAloud, language }; }, [readAloud, language]);
+  // Load the browser's voice list early (some browsers fill it in later).
+  useEffect(() => {
+    try {
+      window.speechSynthesis?.getVoices?.();
+      const handler = () => window.speechSynthesis?.getVoices?.();
+      window.speechSynthesis?.addEventListener?.("voiceschanged", handler);
+      return () => window.speechSynthesis?.removeEventListener?.("voiceschanged", handler);
+    } catch { return undefined; }
+  }, []);
 
   // ---------- audio ----------
   const stopMediaTracks = useCallback(() => {
@@ -74,21 +117,21 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
   const sendRecordedAudio = useCallback(async (blob) => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setSpeechNote("The connection was lost before your recording could be sent. Please type your answer.");
+      setSpeechNote(t("The connection was lost before your recording could be sent. Please type your answer."));
       return;
     }
     if (!blob || blob.size === 0) {
-      setSpeechNote("No audio was recorded. Try again or type your answer.");
+      setSpeechNote(t("No audio was recorded. Try again or type your answer."));
       return;
     }
     try {
       setIsTranscribing(true);
-      setSpeechNote("Turning your recording into text…");
+      setSpeechNote(t("Turning your recording into text…"));
       const dataUrl = await blobToDataUrl(blob);
-      ws.send(JSON.stringify({ type: "audio_blob", data: dataUrl }));
+      ws.send(JSON.stringify({ type: "transcribe_audio", data: dataUrl }));
     } catch {
       setIsTranscribing(false);
-      setSpeechNote("Your recording couldn't be sent. Try again or type your answer.");
+      setSpeechNote(t("Your recording couldn't be sent. Try again or type your answer."));
     }
   }, []);
 
@@ -97,11 +140,11 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     try { window.speechSynthesis?.cancel(); } catch {}
     setIsReadingQuestion(false);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setSpeechNote("Voice answers aren't supported in this browser. Please type your answer.");
+      setSpeechNote(t("Voice answers aren't supported in this browser. Please type your answer."));
       return;
     }
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      setSpeechNote("The interview connection isn't ready yet. Please wait a moment.");
+      setSpeechNote(t("The interview connection isn't ready yet. Please wait a moment."));
       return;
     }
     stopRecording({ sendAudio: false });
@@ -123,7 +166,7 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
         if (shouldSend) sendRecordedAudio(blob);
       };
       recorder.onerror = () => {
-        setSpeechNote("Recording stopped unexpectedly. Check your microphone or type your answer.");
+        setSpeechNote(t("Recording stopped unexpectedly. Check your microphone or type your answer."));
         stopMediaTracks();
         recorderRef.current = null;
         setIsListening(false);
@@ -135,22 +178,52 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
       setSpeechNote("");
     } catch (e) {
       if (e?.name === "NotAllowedError" || e?.name === "SecurityError") {
-        setSpeechNote("Microphone access is blocked. Allow it in your browser settings, or type your answer.");
+        setSpeechNote(t("Microphone access is blocked. Allow it in your browser settings, or type your answer."));
       } else if (e?.name === "NotFoundError") {
-        setSpeechNote("No microphone was found. Connect one, or type your answer.");
+        setSpeechNote(t("No microphone was found. Connect one, or type your answer."));
       } else {
-        setSpeechNote("Recording couldn't start. Check your microphone, or type your answer.");
+        setSpeechNote(t("Recording couldn't start. Check your microphone, or type your answer."));
       }
       setIsListening(false);
     }
   }, [sendRecordedAudio, stopMediaTracks, stopRecording]);
 
   // ---------- read aloud ----------
-  const speak = useCallback((text, onDone) => {
+  const clearAudioWait = useCallback(() => {
+    clearTimeout(waitingAudioRef.current.timer);
+    waitingAudioRef.current = { question: "", timer: null };
+  }, []);
+
+  const stopAllSpeech = useCallback(() => {
+    try { window.speechSynthesis?.cancel(); } catch {}
+    try { if (audioRef.current) { audioRef.current.onended = null; audioRef.current.onerror = null; audioRef.current.pause(); } } catch {}
+  }, []);
+
+  // The browser's own voice: used for languages without a natural server voice, or as a fallback.
+  const speakWithBrowser = useCallback((text, finish) => {
     if (!("speechSynthesis" in window) || typeof window.SpeechSynthesisUtterance === "undefined") {
-      onDone?.();
+      finish();
       return;
     }
+    try {
+      window.speechSynthesis.cancel();
+      const u = new window.SpeechSynthesisUtterance(text);
+      const lang = settingsRef.current.language || "en-US";
+      u.lang = lang;
+      const voice = pickBrowserVoice(lang);
+      if (voice) u.voice = voice;
+      u.rate = voice && /natural|neural|google|enhanced|premium/i.test(voice.name) ? 1 : 0.95;
+      u.onstart = () => setIsReadingQuestion(true);
+      u.onend = finish;
+      u.onerror = finish;
+      window.speechSynthesis.speak(u);
+    } catch {
+      finish();
+    }
+  }, []);
+
+  // Reads a question. Uses the natural recording from the server when there is one.
+  const speak = useCallback((text, onDone, audioUrl) => {
     let finished = false;
     let fallbackTimer = null;
     const finish = () => {
@@ -160,39 +233,57 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
       setIsReadingQuestion(false);
       if (!readingCancelledRef.current) onDone?.();
     };
-    try {
-      stopRecording({ sendAudio: false });
-      readingCancelledRef.current = false;
-      window.speechSynthesis.cancel();
-      const u = new window.SpeechSynthesisUtterance(text);
-      u.lang = settingsRef.current.language || "en-US";
-      u.rate = 0.95;
-      u.onstart = () => setIsReadingQuestion(true);
-      u.onend = finish;
-      u.onerror = finish;
-      window.speechSynthesis.speak(u);
-      // Some browsers never report the end of speech; don't let that hold up the timer.
-      const words = String(text || "").split(/\s+/).filter(Boolean).length;
-      fallbackTimer = setTimeout(finish, Math.max(8000, words * 600 + 4000));
-    } catch {
-      finish();
+    stopRecording({ sendAudio: false });
+    stopAllSpeech();
+    readingCancelledRef.current = false;
+    // Some browsers never report the end of speech; don't let that hold up the timer.
+    const words = String(text || "").split(/\s+/).filter(Boolean).length;
+    fallbackTimer = setTimeout(finish, Math.max(8000, words * 600 + 4000));
+    if (audioUrl) {
+      try {
+        const audio = audioRef.current || new Audio();
+        audioRef.current = audio;
+        audio.onended = finish;
+        audio.onerror = () => speakWithBrowser(text, finish);
+        audio.src = audioUrl;
+        setIsReadingQuestion(true);
+        const p = audio.play();
+        if (p && typeof p.catch === "function") p.catch(() => speakWithBrowser(text, finish));
+        return;
+      } catch {
+        // fall through to the browser voice
+      }
     }
-  }, [stopRecording]);
+    speakWithBrowser(text, finish);
+  }, [stopRecording, stopAllSpeech, speakWithBrowser]);
 
   const stopReading = useCallback(() => {
     readingCancelledRef.current = true;
-    try { window.speechSynthesis?.cancel(); } catch {}
+    clearAudioWait();
+    stopAllSpeech();
     setIsReadingQuestion(false);
-    if (lastQuestionRef.current && phaseRef.current === "answering") {
-      setTimerActive(true);
-      if (settingsRef.current.answerMode === "voice") startRecording();
-    }
-  }, [startRecording]);
+    if (lastQuestionRef.current && phaseRef.current === "answering") setTimerActive(true);
+  }, [clearAudioWait, stopAllSpeech]);
 
   const beginAnswering = useCallback(() => {
     setTimerActive(true);
-    if (settingsRef.current.answerMode === "voice") startRecording();
-  }, [startRecording]);
+  }, []);
+
+  // With the natural voice, the recording follows the question by a second or two.
+  const readQuestion = useCallback((qText) => {
+    clearAudioWait();
+    const cached = audioByQuestionRef.current.get(qText);
+    if (cached || !naturalRef.current) {
+      speak(qText, beginAnswering, cached);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (waitingAudioRef.current.question !== qText) return;
+      waitingAudioRef.current = { question: "", timer: null };
+      speak(qText, beginAnswering);
+    }, 7000);
+    waitingAudioRef.current = { question: qText, timer };
+  }, [clearAudioWait, speak, beginAnswering]);
 
   const prepareQuestion = useCallback((qText) => {
     const seconds = estimateQuestionTimeSec(qText);
@@ -204,9 +295,10 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     setTimeRemaining(seconds);
     setTimerActive(false);
     setPhase("answering");
-    if (settingsRef.current.readAloud) speak(qText, beginAnswering);
+    phaseRef.current = "answering";
+    if (settingsRef.current.readAloud) readQuestion(qText);
     else beginAnswering();
-  }, [speak, beginAnswering]);
+  }, [readQuestion, beginAnswering]);
 
   // `force` is used for the next question that comes with feedback: the server has already
   // moved on, so it is a new question even if the AI repeated the same wording.
@@ -236,6 +328,7 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
       jobDescription: job?.requirements,
       resumeContent: resumeText || "",
       questionCount: job?.questionCount,
+      voice: settingsRef.current.readAloud !== false,
     },
   }), [job, resumeText]);
 
@@ -243,6 +336,26 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
 
+    if (message.type === "voice_info") {
+      naturalRef.current = Boolean(message.data?.natural);
+      setNaturalVoice(naturalRef.current);
+      return;
+    }
+    if (message.type === "question_audio") {
+      const q = String(message.data?.question || "").trim();
+      const url = message.data?.audio || null;
+      if (q && url) audioByQuestionRef.current.set(q, url);
+      if (q && waitingAudioRef.current.question === q) {
+        clearTimeout(waitingAudioRef.current.timer);
+        waitingAudioRef.current = { question: "", timer: null };
+        if (phaseRef.current === "answering" && lastQuestionRef.current === q) speak(q, beginAnswering, url || undefined);
+      }
+      return;
+    }
+    if (message.type === "result") {
+      setResult(message.data || null);
+      return;
+    }
     if (message.type === "question") {
       setError(null);
       addQuestion(message.data);
@@ -270,7 +383,7 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
       const text = String(message.data || "").trim();
       if (!text) return;
       if (NO_SPEECH_RE.test(text)) {
-        setSpeechNote("We couldn't hear anything in that recording. Try again a little closer to the microphone, or type your answer.");
+        setSpeechNote(t("We couldn't hear anything in that recording. Try again a little closer to the microphone, or type your answer."));
         return;
       }
       setSpeechNote("");
@@ -290,19 +403,19 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
       setIsTranscribing(false);
       const detail = String(message.data || "");
       if (/audio|speech/i.test(detail) && !/timed out/i.test(detail)) {
-        setSpeechNote("Your recording couldn't be processed. Please try again or type your answer.");
+        setSpeechNote(t("Your recording couldn't be processed. Please try again or type your answer."));
         return;
       }
       setError({
         message: /timed out/i.test(detail)
-          ? "The interviewer is taking longer than usual to respond."
-          : "Something went wrong while preparing the next step of your interview.",
+          ? t("The interviewer is taking longer than usual to respond.")
+          : t("Something went wrong while preparing the next step of your interview."),
         detail,
         canRetry: true,
         restart: false,
       });
     }
-  }, [addQuestion, stopRecording]);
+  }, [addQuestion, stopRecording, speak, beginAnswering]);
 
   const connect = useCallback((onOpen) => {
     const existing = wsRef.current;
@@ -316,7 +429,7 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     try {
       ws = new WebSocket(WS_URL);
     } catch {
-      setError({ message: "We couldn't connect to the interview service.", canRetry: true, restart: true });
+      setError({ message: t("We couldn't connect to the interview service."), canRetry: true, restart: true });
       return;
     }
     wsRef.current = ws;
@@ -332,8 +445,8 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
       setTimerActive(false);
       setError({
         message: p === "connecting"
-          ? "We couldn't connect to the interview service. It may be starting up, so please try again in a few seconds."
-          : "The connection to the interview was lost.",
+          ? t("We couldn't connect to the interview service. It may be starting up, so please try again in a few seconds.")
+          : t("The connection to the interview was lost."),
         canRetry: true,
         restart: true,
       });
@@ -342,7 +455,12 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
 
   const resetForStart = useCallback(() => {
     stopRecording({ sendAudio: false });
-    try { window.speechSynthesis?.cancel(); } catch {}
+    stopAllSpeech();
+    clearAudioWait();
+    audioByQuestionRef.current = new Map();
+    naturalRef.current = false;
+    setNaturalVoice(false);
+    setResult(null);
     lastQuestionRef.current = "";
     submittedKeyRef.current = "";
     setInterviews([]);
@@ -354,11 +472,23 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     setSpeechNote("");
     setIsTranscribing(false);
     setError(null);
-  }, [stopRecording]);
+  }, [stopRecording, stopAllSpeech, clearAudioWait]);
 
   const start = useCallback(() => {
     if (!job) return;
     resetForStart();
+    // Phones only let a page play sound after a tap, so prepare the player during this tap.
+    try {
+      if (!audioRef.current && typeof Audio !== "undefined") audioRef.current = new Audio();
+      const a = audioRef.current;
+      if (a) {
+        a.muted = true;
+        a.src = SILENT_WAV;
+        const p = a.play();
+        const unmute = () => { a.muted = false; };
+        if (p && typeof p.then === "function") p.then(unmute, unmute); else unmute();
+      }
+    } catch {}
     setStartedAt(new Date().toISOString());
     setPhase("connecting");
     connect(() => send(startPayload()));
@@ -378,7 +508,7 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
   const submit = useCallback((auto = false) => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setError({ message: "The connection to the interview was lost.", canRetry: true, restart: true });
+      setError({ message: t("The connection to the interview was lost."), canRetry: true, restart: true });
       return;
     }
     const activeIdx = interviews.length - 1;
@@ -392,7 +522,8 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     submittedKeyRef.current = key;
     stopRecording({ sendAudio: false });
     readingCancelledRef.current = true;
-    try { window.speechSynthesis?.cancel(); } catch {}
+    clearAudioWait();
+    stopAllSpeech();
     setIsReadingQuestion(false);
     setTimeRemaining(0);
     setTimerActive(false);
@@ -406,7 +537,7 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     setSpeechNote("");
     setPhase("reviewing");
     send({ type: "text_answer", data: { answer } });
-  }, [interviews, send, stopRecording]);
+  }, [interviews, send, stopRecording, clearAudioWait, stopAllSpeech]);
 
   const submitRef = useRef(submit);
   useEffect(() => { submitRef.current = submit; }, [submit]);
@@ -433,12 +564,15 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     try { if (recorderRef.current && recorderRef.current.state !== "inactive") recorderRef.current.stop(); } catch {}
     try { streamRef.current?.getTracks().forEach((t) => t.stop()); } catch {}
     try { window.speechSynthesis?.cancel(); } catch {}
+    try { audioRef.current?.pause(); } catch {}
+    clearTimeout(waitingAudioRef.current.timer);
     try { wsRef.current?.close(); } catch {}
   }, []);
 
   const replayQuestion = useCallback(() => {
     if (!lastQuestionRef.current) return;
-    speak(lastQuestionRef.current, () => {});
+    const q = lastQuestionRef.current;
+    speak(q, () => {}, audioByQuestionRef.current.get(q));
   }, [speak]);
 
   return {
@@ -449,6 +583,8 @@ export function useInterview({ job, language, resumeText, answerMode, readAloud 
     currentAnswer,
     setCurrentAnswer,
     summary,
+    result,
+    naturalVoice,
     startedAt,
     timeRemaining,
     questionTimeLimit,

@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { FiAlertCircle, FiCheckCircle, FiInfo, FiX } from "react-icons/fi";
+import { t as tr } from "../lib/i18n";
 
 const ToastContext = createContext(null);
 
@@ -41,7 +42,7 @@ export function ToastProvider({ children }) {
               {t.title && <strong>{t.title}</strong>}
               <span>{t.message}</span>
             </div>
-            <button className="icon-btn" aria-label="Dismiss notification" onClick={() => dismiss(t.id)}><FiX /></button>
+            <button className="icon-btn" aria-label={tr("Dismiss notification")} onClick={() => dismiss(t.id)}><FiX /></button>
           </div>
         ))}
       </div>

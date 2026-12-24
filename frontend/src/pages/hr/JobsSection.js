@@ -1,97 +1,106 @@
 import React, { useState } from "react";
-import { FiBriefcase, FiEye, FiPlus, FiTrash2, FiUsers } from "react-icons/fi";
-import { ConfirmDialog, EmptyState, Field, Modal } from "../../components/ui";
+import { FiBriefcase, FiEdit2, FiEye, FiPause, FiPlay, FiPlus, FiTrash2, FiUsers } from "react-icons/fi";
+import { ConfirmDialog, CopyButton, EmptyState, Modal } from "../../components/ui";
 import { useToast } from "../../components/Toasts";
-import { clamp, uid } from "../../lib/core";
 import { formatDate, jobLocation } from "../../lib/jobs";
+import { careersPath } from "../../lib/router";
+import { careersUrl } from "../../lib/workspace";
+import { t } from "../../lib/i18n";
+import JobForm, { jobToForm } from "./JobForm";
 
-const EMPTY = { title: "", location: "", requirements: "", questionCount: 4, resumeWeight: 60 };
-
-export default function JobsSection({ store, counts, go, openNew = false }) {
-  const { jobs, setJobs, setApplications, setSourcedCandidates } = store;
+export default function JobsSection({ ws, company, counts, go, openNew = false }) {
+  const { jobs, actions } = ws;
   const toast = useToast();
   const [formOpen, setFormOpen] = useState(openNew);
-  const [form, setForm] = useState(EMPTY);
-  const [errors, setErrors] = useState({});
+  const [editing, setEditing] = useState(null);
   const [toDelete, setToDelete] = useState(null);
+  const [busy, setBusy] = useState(false);
 
   function closeForm() {
     setFormOpen(false);
+    setEditing(null);
     if (openNew) go("jobs");
   }
 
-  function createJob(e) {
-    e.preventDefault();
-    const nextErrors = {
-      title: form.title.trim() ? "" : "Enter a job title.",
-      requirements: form.requirements.trim().length >= 30 ? "" : "Describe the role and its requirements (at least a few sentences).",
-    };
-    setErrors(nextErrors);
-    if (nextErrors.title || nextErrors.requirements) return;
-    const wR = clamp(Number(form.resumeWeight), 0, 100) / 100;
-    const location = form.location.trim();
-    const body = form.requirements.trim();
-    const requirements = location && !/^location\s*:/im.test(body) ? `Location: ${location}\n\n${body}` : body;
-    const job = {
-      id: uid("job"),
-      title: form.title.trim(),
-      requirements,
-      questionCount: clamp(Math.round(Number(form.questionCount) || 4), 1, 20),
-      weightResume: wR,
-      weightInterview: 1 - wR,
-      createdAt: new Date().toISOString(),
-    };
-    setJobs((prev) => [job, ...prev]);
-    setForm(EMPTY);
+  async function create(fields) {
+    const job = await actions.createJob(fields);
     closeForm();
-    toast.success(`"${job.title}" is now live on your careers page.`, { title: "Role published" });
+    toast.success(t("\"{title}\" is now live on your careers page.", { title: job.title }), { title: t("Role published") });
   }
 
-  function confirmDelete() {
+  async function saveEdit(fields) {
+    await actions.updateJob(editing.id, fields);
+    toast.success(t("Changes saved."));
+    closeForm();
+  }
+
+  async function toggleOpen(job) {
+    const next = job.status === "closed" ? "open" : "closed";
+    try {
+      await actions.updateJob(job.id, { status: next });
+      toast.success(next === "closed" ? t("\"{title}\" is closed. It no longer accepts applications.", { title: job.title }) : t("\"{title}\" is open again.", { title: job.title }));
+    } catch (e) {
+      toast.error(e.message);
+    }
+  }
+
+  async function confirmDelete() {
     const job = toDelete;
-    setJobs((prev) => prev.filter((j) => j.id !== job.id));
-    setApplications((prev) => prev.filter((a) => a.jobId !== job.id));
-    setSourcedCandidates((prev) => prev.filter((c) => c.jobId !== job.id));
-    setToDelete(null);
-    toast.success(`"${job.title}" and its applicants were removed.`);
+    setBusy(true);
+    try {
+      await actions.deleteJob(job.id);
+      toast.success(t("\"{title}\" and its applicants were removed.", { title: job.title }));
+      setToDelete(null);
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <div className="stack-lg">
       <div className="section-toolbar">
-        <p className="muted">Roles listed here appear on your public careers page.</p>
-        <button className="btn btn-primary" onClick={() => { setErrors({}); setFormOpen(true); }}><FiPlus /> New role</button>
+        <p className="muted">{t("Open roles appear on your careers page. Close a role to stop new applications.")}</p>
+        <button className="btn btn-primary" onClick={() => { setEditing(null); setFormOpen(true); }}><FiPlus /> {t("New role")}</button>
       </div>
 
       {jobs.length === 0 ? (
-        <EmptyState icon={<FiBriefcase />} title="No roles yet" action={<button className="btn btn-primary" onClick={() => setFormOpen(true)}><FiPlus /> New role</button>}>
-          Create a role to start receiving applications.
+        <EmptyState icon={<FiBriefcase />} title={t("No roles yet")} action={<button className="btn btn-primary" onClick={() => setFormOpen(true)}><FiPlus /> {t("New role")}</button>}>
+          {t("Create a role to start receiving applications.")}
         </EmptyState>
       ) : (
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Role</th>
-                <th className="hide-mobile">Interview</th>
-                <th className="hide-mobile">Scoring</th>
-                <th>Applicants</th>
-                <th><span className="visually-hidden">Actions</span></th>
+                <th>{t("Role")}</th>
+                <th className="hide-mobile">{t("Status")}</th>
+                <th className="hide-mobile">{t("Scoring")}</th>
+                <th>{t("Applicants")}</th>
+                <th><span className="visually-hidden">{t("Actions")}</span></th>
               </tr>
             </thead>
             <tbody>
               {jobs.map((job) => (
-                <tr key={job.id}>
+                <tr key={job.id} className={job.status === "closed" ? "is-closed" : ""}>
                   <td>
-                    <strong>{job.title}</strong>
-                    <div className="muted small">{jobLocation(job) || "Location not set"} · Posted {formatDate(job.createdAt)}</div>
+                    <strong dir="auto">{job.title}</strong>
+                    <div className="muted small">{jobLocation(job) || t("Location not set")} · {t("Posted {date}", { date: formatDate(job.createdAt) })}</div>
                   </td>
-                  <td className="hide-mobile">{job.questionCount} questions</td>
-                  <td className="hide-mobile">Resume {Math.round(job.weightResume * 100)}% · Interview {Math.round(job.weightInterview * 100)}%</td>
+                  <td className="hide-mobile">
+                    <span className={`badge ${job.status === "closed" ? "badge-neutral" : "badge-strong"}`}>{job.status === "closed" ? t("Closed") : t("Open")}</span>
+                  </td>
+                  <td className="hide-mobile small">{t("Resume {r}% · Interview {i}%", { r: Math.round(job.weightResume * 100), i: Math.round((1 - job.weightResume) * 100) })}<div className="muted">{t("{n} questions", { n: job.questionCount })}</div></td>
                   <td><button className="link-btn" onClick={() => go("candidates", job.id)}><FiUsers /> {counts[job.id] || 0}</button></td>
                   <td className="row-actions">
-                    <a className="icon-btn" href={`#/jobs/${encodeURIComponent(job.id)}`} target="_blank" rel="noreferrer" aria-label={`View ${job.title} on careers page`} title="View on careers page"><FiEye /></a>
-                    <button className="icon-btn danger" onClick={() => setToDelete(job)} aria-label={`Delete ${job.title}`} title="Delete role"><FiTrash2 /></button>
+                    <CopyButton text={careersUrl(company.slug, job.id)} label={t("Link")} className="btn btn-ghost btn-sm hide-mobile" />
+                    <a className="icon-btn" href={`#${careersPath(company.slug, job.id)}`} target="_blank" rel="noreferrer" aria-label={t("View {title} on careers page", { title: job.title })} title={t("View on careers page")}><FiEye /></a>
+                    <button className="icon-btn" onClick={() => { setEditing(job); setFormOpen(true); }} aria-label={t("Edit {title}", { title: job.title })} title={t("Edit role")}><FiEdit2 /></button>
+                    <button className="icon-btn" onClick={() => toggleOpen(job)} aria-label={job.status === "closed" ? t("Reopen {title}", { title: job.title }) : t("Close {title}", { title: job.title })} title={job.status === "closed" ? t("Reopen role") : t("Close role")}>
+                      {job.status === "closed" ? <FiPlay /> : <FiPause />}
+                    </button>
+                    <button className="icon-btn danger" onClick={() => setToDelete(job)} aria-label={t("Delete {title}", { title: job.title })} title={t("Delete role")}><FiTrash2 /></button>
                   </td>
                 </tr>
               ))}
@@ -103,55 +112,29 @@ export default function JobsSection({ store, counts, go, openNew = false }) {
       <Modal
         open={formOpen}
         onClose={closeForm}
-        title="New role"
-        description="Candidates see this on your careers page. The AI uses the description to score resumes and write interview questions."
+        title={editing ? t("Edit role") : t("New role")}
+        description={editing
+          ? t("Changes apply to new applicants. People who are in the middle of applying will be asked to start again.")
+          : t("Candidates see this on your careers page. The AI uses the description to score resumes and write interview questions.")}
         size="lg"
-        labelledBy="new-role-title"
+        labelledBy="role-form-title"
       >
-        <form onSubmit={createJob} noValidate className="stack">
-          <div className="grid-2">
-            <Field label="Job title" htmlFor="job-title" error={errors.title}>
-              <input id="job-title" className="input" value={form.title} onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))} placeholder="e.g. Frontend Developer" />
-            </Field>
-            <Field label="Location" htmlFor="job-location" optional>
-              <input id="job-location" className="input" value={form.location} onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))} placeholder="e.g. Cairo, Egypt or Remote" />
-            </Field>
-          </div>
-          <Field
-            label="Description and requirements"
-            htmlFor="job-requirements"
-            error={errors.requirements}
-            hint="Tip: use headings like “Responsibilities:” and “Requirements:” with a dash before each point. They show as clean sections on the careers page."
-          >
-            <textarea
-              id="job-requirements"
-              className="textarea"
-              rows={10}
-              value={form.requirements}
-              onChange={(e) => setForm((p) => ({ ...p, requirements: e.target.value }))}
-              placeholder={"Job Summary:\nWe're looking for…\n\nResponsibilities:\n- …\n\nRequirements:\n- …"}
-            />
-          </Field>
-          <div className="grid-2">
-            <Field label="Interview questions" htmlFor="job-questions" hint="Between 1 and 20. Four to six works well.">
-              <input id="job-questions" className="input" type="number" min={1} max={20} value={form.questionCount} onChange={(e) => setForm((p) => ({ ...p, questionCount: e.target.value }))} />
-            </Field>
-            <Field label={`Score weighting: resume ${form.resumeWeight}% · interview ${100 - form.resumeWeight}%`} htmlFor="job-weight" hint="How much each part counts toward the final score.">
-              <input id="job-weight" type="range" min={0} max={100} step={5} value={form.resumeWeight} onChange={(e) => setForm((p) => ({ ...p, resumeWeight: Number(e.target.value) }))} className="range" />
-            </Field>
-          </div>
-          <div className="modal-foot inline">
-            <button type="button" className="btn btn-ghost" onClick={closeForm}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Publish role</button>
-          </div>
-        </form>
+        <JobForm
+          key={editing?.id || "new"}
+          initial={editing ? jobToForm(editing) : undefined}
+          showTemplates={!editing}
+          submitLabel={editing ? t("Save changes") : t("Publish role")}
+          onSubmit={editing ? saveEdit : create}
+          onCancel={closeForm}
+        />
       </Modal>
 
       <ConfirmDialog
         open={Boolean(toDelete)}
-        title="Delete this role?"
-        message={toDelete ? `"${toDelete.title}" will be removed from your careers page, along with its ${counts[toDelete.id] || 0} applicants and sourced candidates. This can't be undone.` : ""}
-        confirmLabel="Delete role"
+        busy={busy}
+        title={t("Delete this role?")}
+        message={toDelete ? t("\"{title}\" will be removed from your careers page, along with its {n} applicants and sourced candidates. This can't be undone.", { title: toDelete.title, n: counts[toDelete.id] || 0 }) : ""}
+        confirmLabel={t("Delete role")}
         onConfirm={confirmDelete}
         onCancel={() => setToDelete(null)}
       />

@@ -1,6 +1,9 @@
+import { locale, t } from "./i18n";
+
 // Reads the structured parts out of a job's free-text description.
-const SECTION_RE = /^([A-Z][A-Za-z /&'-]{2,40}):\s*$/;
-const META_RE = /^(Location|Department|Reports To|Employment Type|Type|Salary|Experience)\s*:\s*(.+)$/i;
+const SECTION_RE = /^([A-Z\u0600-\u06FF][A-Za-z\u0600-\u06FF /&'-]{2,40})\s*[:：]\s*$/;
+const META_RE = /^(Location|Department|Reports To|Employment Type|Type|Salary|Experience|الموقع|القسم|نوع الوظيفة|الراتب|الخبرة)\s*:\s*(.+)$/i;
+const META_ALIASES = { "الموقع": "location", "القسم": "department", "نوع الوظيفة": "employment type", "الراتب": "salary", "الخبرة": "experience" };
 
 export function parseJobText(text) {
   const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
@@ -14,7 +17,7 @@ export function parseJobText(text) {
     if (!line) continue;
     const metaMatch = !current && line.match(META_RE);
     if (metaMatch) {
-      meta[metaMatch[1].toLowerCase()] = metaMatch[2].trim();
+      meta[META_ALIASES[metaMatch[1]] || metaMatch[1].toLowerCase()] = metaMatch[2].trim();
       continue;
     }
     const sectionMatch = line.match(SECTION_RE);
@@ -35,7 +38,7 @@ export function parseJobText(text) {
     }
   }
 
-  const summarySection = sections.find((s) => /summary|about|overview/i.test(s.title));
+  const summarySection = sections.find((s) => /summary|about|overview|نبذة|ملخص|عن الوظيفة/i.test(s.title));
   const summary = (summarySection?.paragraphs.join(" ") || intro.join(" ") || "").trim();
   return {
     location: meta.location || "",
@@ -59,30 +62,37 @@ export function jobLocation(job) {
 }
 
 export function timeAgo(iso, now = Date.now()) {
-  const t = new Date(iso).getTime();
-  if (!Number.isFinite(t)) return "";
-  const diff = Math.max(0, now - t);
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return "";
+  const diff = Math.max(0, now - ts);
   const min = Math.round(diff / 60000);
-  if (min < 1) return "just now";
-  if (min < 60) return `${min} min ago`;
+  if (min < 1) return t("just now");
+  let rtf = null;
+  try { rtf = new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }); } catch {}
+  const fmt = (n, unit) => (rtf ? rtf.format(-n, unit) : `${n} ${unit}${n === 1 ? "" : "s"} ago`);
+  if (min < 60) return fmt(min, "minute");
   const h = Math.round(min / 60);
-  if (h < 24) return `${h} hour${h === 1 ? "" : "s"} ago`;
+  if (h < 24) return fmt(h, "hour");
   const d = Math.round(h / 24);
-  if (d < 30) return `${d} day${d === 1 ? "" : "s"} ago`;
-  return new Date(t).toLocaleDateString();
+  if (d < 30) return fmt(d, "day");
+  return formatDate(iso);
 }
 
 export function formatDate(iso) {
-  const t = new Date(iso);
-  if (!Number.isFinite(t.getTime())) return "—";
-  return t.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return "—";
+  try {
+    return d.toLocaleDateString(locale(), { year: "numeric", month: "short", day: "numeric" });
+  } catch {
+    return d.toDateString();
+  }
 }
 
 export function scoreTier(score) {
   const s = Number(score) || 0;
-  if (s >= 75) return { key: "strong", label: "Strong match" };
-  if (s >= 50) return { key: "fair", label: "Possible match" };
-  return { key: "low", label: "Low match" };
+  if (s >= 75) return { key: "strong", label: t("Strong match") };
+  if (s >= 50) return { key: "fair", label: t("Possible match") };
+  return { key: "low", label: t("Low match") };
 }
 
 export function initials(name) {
