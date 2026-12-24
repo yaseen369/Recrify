@@ -5,3 +5,5 @@ venv/
 __pycache__/
 *.pyc
 temp_resume_*
+recrify_local.db
+*.db

@@ -6,7 +6,8 @@ import httpx
 from dotenv import load_dotenv
 from datetime import datetime
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form, Request
+from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 import speech_recognition as sr
@@ -21,6 +22,12 @@ from pydantic import BaseModel
 import base64
 import tempfile
 import re
+import hashlib
+import unicodedata
+
+from security import AUTH_SECRET_SET, RateLimiter, client_ip, sign
+import store
+from accounts import router as accounts_router, text_hash
 
 
 load_dotenv()
@@ -72,6 +79,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(accounts_router)
 
 # --- Speech Recognition Initializer ---
 r = sr.Recognizer()
@@ -243,6 +252,11 @@ async def health():
         "ai_key_set": bool(HF_API_KEY),
         "ai_url_problem": AI_URL_PROBLEM,
         "ai_model": _ACTIVE_MODEL["name"],
+        "database": store.database_kind(),
+        "database_ok": store.check_connection()[0],
+        "auth_secret_set": AUTH_SECRET_SET,
+        "natural_voice": TTS_ENABLED,
+        "natural_voice_model": TTS_MODEL if TTS_ENABLED else None,
     }
 
 
@@ -279,21 +293,126 @@ def extract_text_from_pdf(file_path):
         raise ValueError(f"Could not extract text from PDF file: {e}")
 
 
-# --- New Endpoint for Resume Upload and ATS Evaluation ---
+LANGUAGE_NAMES = {"en-US": "English", "ar-SA": "Arabic", "tr-TR": "Turkish", "fr-FR": "French"}
+
+
+def language_name(code: str) -> str:
+    return LANGUAGE_NAMES.get(code or "", "English")
+
+
+FAIRNESS_RULE = (
+    "Judge only job-related skills, experience and the content of answers. Ignore name, gender, age, "
+    "nationality, religion, marital status, photos, accent and grammar mistakes, and never mention them."
+)
+
+upload_limiter = RateLimiter(int(os.getenv("UPLOADS_PER_HOUR", "20")), 3600)
+interview_limiter = RateLimiter(int(os.getenv("INTERVIEWS_PER_HOUR", "20")), 3600)
+
+RESUME_TOKEN_TTL = 6 * 3600
+MAX_RESUME_CHARS = 30000
+
+
+def _clip(value, n):
+    s = str(value if value is not None else "").strip()
+    return s[:n]
+
+
+def _str_list(value, limit=8, n=300):
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value:
+        if isinstance(item, dict):
+            item = item.get("text") or item.get("point") or item.get("name") or ""
+        s = _clip(item, n)
+        if s:
+            out.append(s)
+    return out[:limit]
+
+
+def _score(value):
+    try:
+        if isinstance(value, str):
+            m = re.search(r"-?\d+(?:\.\d+)?", value)
+            value = float(m.group(0)) if m else 0
+        v = float(value)
+        if 0 < v <= 1 and not float(v).is_integer():
+            v *= 100
+        return max(0, min(100, int(round(v))))
+    except Exception:
+        return 0
+
+
+def normalize_evaluation(ev) -> dict:
+    """Keeps the AI's resume review in one predictable shape, whatever it sent back."""
+    ev = ev if isinstance(ev, dict) else {}
+    reqs = []
+    for item in ev.get("requirements") or []:
+        if not isinstance(item, dict):
+            continue
+        name = _clip(item.get("requirement") or item.get("name"), 200)
+        if not name:
+            continue
+        met = str(item.get("met", "")).strip().lower()
+        met = {"true": "yes", "false": "no", "partial": "partly", "partially": "partly"}.get(met, met)
+        if met not in ("yes", "partly", "no"):
+            met = "no"
+        reqs.append({"requirement": name, "met": met, "evidence": _clip(item.get("evidence"), 240)})
+    return {
+        "match_score": _score(ev.get("match_score")),
+        "summary": _clip(ev.get("summary") or ev.get("qualification_assessment"), 800),
+        "qualification_assessment": _clip(ev.get("qualification_assessment") or ev.get("summary"), 800),
+        "strengths": _str_list(ev.get("strengths")),
+        "weaknesses": _str_list(ev.get("weaknesses") or ev.get("gaps")),
+        "requirements": reqs[:12],
+        "keywords_matched": _str_list(ev.get("keywords_matched"), 15, 60),
+        "keywords_missing": _str_list(ev.get("keywords_missing"), 15, 60),
+    }
+
+
+def read_text_file(path):
+    raw = open(path, "rb").read()
+    for enc in ("utf-8-sig", "utf-16", "cp1256", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            if enc == "utf-16" and not raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+                continue
+            return text
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="ignore")
+
+
+def tidy_extracted_text(text: str) -> str:
+    # PDFs often store Arabic as "presentation forms"; NFKC turns them back into normal letters.
+    if re.search(r"[\uFB50-\uFDFF\uFE70-\uFEFF]", text):
+        text = unicodedata.normalize("NFKC", text)
+    text = text.replace("\x00", "")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+# --- Resume upload and review ---
 @app.post("/upload_resume")
 async def upload_resume(
+    request: Request,
     file: UploadFile = File(...),
     job_role: str = Form(...),
     language: str = Form(...),
     job_description: str = Form(...)
 ):
     """
-    Receives a resume file (PDF, DOCX, TXT), extracts text,
-    and uses AI (HuggingFace model) to perform an ATS-like evaluation against a job description.
+    Receives a resume (PDF, DOCX, TXT), extracts the text and asks the AI to compare it with the role.
+    Returns the review, the text and a signed token that the careers page sends back with the application.
     """
-    logger.info(f"Received resume upload for job role: '{job_role}', language: '{language}', filename: '{file.filename}'")
-    logger.info(f"Job Description (first 200 chars): {job_description[:200]}...")
-    file_extension = file.filename.split('.')[-1].lower()
+    ip = client_ip(request)
+    if not upload_limiter.allow(ip):
+        raise HTTPException(status_code=429, detail="Too many resume uploads from this network. Please try again later.")
+    filename = file.filename or "resume"
+    logger.info(f"Received resume upload for job role: '{job_role[:80]}', language: '{language}'")
+    file_extension = filename.split('.')[-1].lower() if "." in filename else ""
     extracted_text = ""
     temp_file_path = None
 
@@ -306,52 +425,56 @@ async def upload_resume(
         temp_file_path = os.path.join(tempfile.gettempdir(), f"temp_resume_{os.urandom(8).hex()}.{file_extension}")
         with open(temp_file_path, "wb") as buffer:
             buffer.write(file_bytes)
-        logger.info(f"Temporary file saved at: {temp_file_path}")
 
         if file_extension == "pdf":
             extracted_text = extract_text_from_pdf(temp_file_path)
         elif file_extension == "docx":
             extracted_text = extract_text_from_docx(temp_file_path)
-        elif file_extension == "txt":
-            with open(temp_file_path, "r", encoding="utf-8") as f:
-                extracted_text = f.read()
         else:
-            raise HTTPException(status_code=400, detail="Unsupported file type. Please upload PDF, DOCX, or TXT.")
+            extracted_text = read_text_file(temp_file_path)
+        extracted_text = tidy_extracted_text(extracted_text)[:MAX_RESUME_CHARS]
 
         if not extracted_text.strip():
             raise HTTPException(status_code=400, detail="Could not extract text from the resume. The file might be empty, image-based, or corrupted.")
 
-        logger.info(f"Extracted text from resume (first 500 chars): {extracted_text[:500]}...")
-
+        lang_name = language_name(language)
+        job_description = (job_description or "")[:20000]
         prompt = f"""
-You are an ATS (Applicant Tracking System) expert. Your task is to evaluate a candidate's resume against a specific job description.
-Provide a concise, structured evaluation in JSON format. The response should be in the language: {language}.
+You are an experienced recruiter. Compare the candidate's resume with the job below and explain your judgement so a hiring manager can check it.
+The resume may be written in any language (for example Arabic or English); read it in its own language.
+Write every text value in {lang_name}. {FAIRNESS_RULE}
 
-Job Role: {job_role}
-Job Description:
+Job title: {job_role[:200]}
+Job description:
 {job_description}
 
-Resume Content:
+Resume:
 {extracted_text}
 
-Please provide the following:
-1.  "match_score": An integer percentage (0-100) indicating how well the resume matches the job description.
-2.  "strengths": A list of 3-5 key strengths of the resume relevant to the job description.
-3.  "weaknesses": A list of 3-5 key areas where the resume could be improved to better match the job description.
-4.  "keywords_matched": A list of important keywords from the job description found in the resume.
-5.  "keywords_missing": A list of important keywords from the job description that are missing or underrepresented in the resume.
-6.  "qualification_assessment": A brief text assessment (2-3 sentences) on whether the candidate is generally qualified for the role based on the resume and job description.
-
-Ensure the response is valid JSON and nothing else.
+Return a JSON object with exactly these keys:
+- "match_score": integer 0-100, how well the resume fits the job's requirements. 80+ means most key requirements are clearly met with evidence; 50-79 means some are met; below 50 means few are met.
+- "summary": 2-3 sentences explaining the score.
+- "strengths": 3-5 short points about what fits the job.
+- "weaknesses": 2-5 short points about gaps or missing requirements.
+- "requirements": the 4-8 most important requirements from the job, each as {{"requirement": short text, "met": "yes" or "partly" or "no", "evidence": a short quote or fact from the resume that shows it, or "" if none}}.
+- "keywords_matched": important job keywords found in the resume.
+- "keywords_missing": important job keywords not found in the resume.
+- "qualification_assessment": one sentence on whether the candidate looks qualified.
+Only use evidence that is really in the resume. Return valid JSON only.
 """
-        logger.info("Calling HuggingFace API for ATS evaluation.")
-        ats_evaluation = await hf_generate_json(prompt, max_new_tokens=512, temperature=0.3)
-        logger.info(f"ATS Evaluation from HuggingFace: {ats_evaluation}")
+        logger.info("Calling the AI for the resume review.")
+        raw_evaluation = await hf_generate_json(prompt, max_new_tokens=1100, temperature=0.2)
+        evaluation = normalize_evaluation(raw_evaluation)
+        token = sign("resume", {
+            "score": evaluation["match_score"], "ats": evaluation, "text": extracted_text,
+            "jh": text_hash(job_description), "rh": text_hash(extracted_text),
+        }, RESUME_TOKEN_TTL)
 
         return {
             "message": "Resume uploaded and evaluated successfully",
-            "evaluation": ats_evaluation,
-            "extracted_resume_text": extracted_text
+            "evaluation": evaluation,
+            "extracted_resume_text": extracted_text,
+            "resume_token": token,
         }
 
     except HTTPException as e:
@@ -361,7 +484,7 @@ Ensure the response is valid JSON and nothing else.
         logger.error(f"Text extraction error: {e}")
         raise HTTPException(status_code=400, detail=f"File processing error: {e}")
     except httpx.TimeoutException:
-        logger.error("HuggingFace API call for ATS evaluation timed out (httpx.TimeoutException).")
+        logger.error("AI call for the resume review timed out.")
         raise HTTPException(status_code=504, detail="AI response timed out during resume evaluation. Please try again.")
     except Exception as e:
         logger.critical(f"An unhandled error occurred during resume processing: {e}", exc_info=True)
@@ -369,494 +492,356 @@ Ensure the response is valid JSON and nothing else.
     finally:
         if temp_file_path and os.path.exists(temp_file_path):
             os.remove(temp_file_path)
-            logger.info(f"Cleaned up temporary file: {temp_file_path}")
 
 
-# Global dictionary to store session states for each connected client
+# --- Interviewer voice (natural text-to-speech through Cloudflare Workers AI) ---
+# English questions are read by a Deepgram Aura voice on Workers AI, using the same Cloudflare token as the AI.
+# Other languages fall back to the best voice in the candidate's browser.
+TTS_MODEL = (_clean_env("TTS_MODEL", "@cf/deepgram/aura-2-en") or "").strip()
+TTS_VOICE = (_clean_env("TTS_VOICE", "helena") or "helena").strip().lower()
+_CF_ACCOUNT = re.search(r"/accounts/([0-9a-f]{32})/", HF_API_URL or "")
+TTS_ENABLED = bool(HF_API_KEY and _CF_ACCOUNT and TTS_MODEL.lower() not in ("", "off", "none"))
+TTS_API_BASE = (_clean_env("TTS_API_BASE", "https://api.cloudflare.com") or "https://api.cloudflare.com").rstrip("/")
+_tts_cache = {}
+_tts_failures = {"count": 0, "until": 0.0}
+
+
+def tts_supported(language: str) -> bool:
+    return TTS_ENABLED and (language or "en-US").lower().startswith("en")
+
+
+async def synthesize_speech(text: str) -> bytes | None:
+    """Returns MP3 audio for the text, or None when the voice service isn't available."""
+    import time as _time
+    text = re.sub(r"\s+", " ", text or "").strip()[:900]
+    if not text or not TTS_ENABLED or _time.time() < _tts_failures["until"]:
+        return None
+    key = hashlib.sha256(f"{TTS_MODEL}|{TTS_VOICE}|{text}".encode()).hexdigest()
+    if key in _tts_cache:
+        return _tts_cache[key]
+    url = f"{TTS_API_BASE}/client/v4/accounts/{_CF_ACCOUNT.group(1)}/ai/run/{TTS_MODEL}"
+    body = {"text": text, "encoding": "mp3"}
+    if "aura" in TTS_MODEL:
+        body["speaker"] = TTS_VOICE
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            res = await client.post(url, headers={"Authorization": f"Bearer {HF_API_KEY}"}, json=body)
+        if res.status_code != 200:
+            raise RuntimeError(f"status {res.status_code}: {res.text[:200]}")
+        ctype = res.headers.get("content-type", "")
+        if "json" in ctype:
+            data = res.json()
+            audio_b64 = (data.get("result") or {}).get("audio") if isinstance(data, dict) else None
+            if not audio_b64:
+                raise RuntimeError("no audio in response")
+            audio = base64.b64decode(audio_b64)
+        else:
+            audio = res.content
+        if len(audio) < 100:
+            raise RuntimeError("audio too short")
+        _tts_failures["count"] = 0
+        if len(_tts_cache) > 200:
+            _tts_cache.pop(next(iter(_tts_cache)))
+        _tts_cache[key] = audio
+        return audio
+    except Exception as e:
+        # After repeated failures (for example the free daily limit), pause the voice for 10 minutes.
+        _tts_failures["count"] += 1
+        if _tts_failures["count"] >= 3:
+            _tts_failures.update(count=0, until=_time.time() + 600)
+        logger.warning(f"Text-to-speech failed, the browser voice will be used: {e}")
+        return None
+
+
+async def send_question(websocket, state, question: str, feedback=None, as_feedback=False):
+    if as_feedback:
+        await websocket.send_json({"type": "feedback", "feedback": feedback, "next_question": question})
+    else:
+        await websocket.send_json({"type": "question", "data": question})
+    if state.get("voice") and tts_supported(state["language"]):
+        audio = await synthesize_speech(question)
+        await websocket.send_json({"type": "question_audio", "data": {
+            "question": question,
+            "audio": ("data:audio/mpeg;base64," + base64.b64encode(audio).decode()) if audio else None,
+        }})
+
+
+# --- Live interview ---
 session_states = {}
+
+NO_SPEECH = "No discernible speech detected. Please speak clearly."
+TIMEOUT_ANSWER_RE = re.compile(r"no answer submitted before the timer ended", re.IGNORECASE)
+
+
+class SpeechProblem(Exception):
+    def __init__(self, kind, message):
+        super().__init__(message)
+        self.kind = kind  # "no_speech" or "error"
+        self.message = message
+
+
+def transcribe_audio(data_url: str, language: str) -> str:
+    """Turns a recorded answer (a webm data URL) into text. Raises SpeechProblem when it can't."""
+    try:
+        audio_bytes = base64.b64decode(str(data_url).split(",", 1)[1])
+    except Exception:
+        raise SpeechProblem("error", "Audio loading error: the recording was empty or damaged.")
+    if len(audio_bytes) > 15 * 1024 * 1024:
+        raise SpeechProblem("error", "Audio loading error: the recording is too long.")
+    try:
+        audio_segment = AudioSegment.from_file(io.BytesIO(audio_bytes), format="webm")
+    except Exception as e:
+        raise SpeechProblem("error", f"Audio loading error: {e}")
+    if len(audio_segment) <= 0:
+        raise SpeechProblem("no_speech", NO_SPEECH)
+    chunks = silence.split_on_silence(audio_segment, min_silence_len=500, silence_thresh=-35, keep_silence=100)
+    trimmed = AudioSegment.empty()
+    for chunk in chunks:
+        trimmed += chunk
+    if len(trimmed) == 0:
+        raise SpeechProblem("no_speech", NO_SPEECH)
+    wav = io.BytesIO()
+    trimmed.export(wav, format="wav")
+    wav.seek(0)
+    with sr.AudioFile(wav) as source:
+        audio_listened = r.record(source)
+    try:
+        return r.recognize_google(audio_listened, language=language or "en-US")
+    except sr.UnknownValueError:
+        raise SpeechProblem("no_speech", NO_SPEECH)
+    except sr.RequestError:
+        raise SpeechProblem("error", "Speech-to-text service is unavailable. Please type your answer or try dictation again later.")
+
+
+def _context(state):
+    return (
+        f"Job title: {state['job_role']}\n"
+        f"Job description:\n{state['job_description']}\n\n"
+        f"Candidate's resume:\n{state['resume_content']}\n"
+    )
+
+
+def _next_question_instruction(state):
+    """The same question plan as before: two questions about the CV, then general ones."""
+    if len(state["interview_questions"]) >= state["total_questions_limit"]:
+        return None
+    if state["cv_questions_asked"] == 1:
+        state["cv_questions_asked"] += 1
+        return ("Ask a question that checks a specific skill or project from the resume, different from the previous question. "
+                "Start with something like 'You mention ... in your CV' and keep it to one question.")
+    if state["cv_questions_asked"] == 2 and state["general_questions_asked"] < 2:
+        state["general_questions_asked"] += 1
+        return "Ask a general interview question about how they would handle real work in this role (not about the resume)."
+    return "Ask the next most useful interview question for this role, considering the job description and resume."
+
+
+def _same_question(a, b):
+    norm = lambda s: re.sub(r"\W+", " ", str(s or "").lower()).strip()
+    return norm(a) and norm(a) == norm(b)
+
+
+async def _ask_question(state, instruction, avoid):
+    prompt = (
+        f"You are interviewing a candidate.\n{_context(state)}\n{instruction}\n"
+        + (("Do not repeat any of these earlier questions:\n- " + "\n- ".join(avoid) + "\n") if avoid else "")
+        + f"Write the question in {state['lang_name']}. Return only the question as plain text."
+    )
+    q = await hf_generate_text(prompt, max_new_tokens=160, temperature=0.6)
+    return q.strip().strip('"').strip()
+
+
+async def run_answer(websocket, client_id, state, answer: str):
+    if not state.get("interview_started") or state.get("interview_complete") or not state["interview_questions"]:
+        await websocket.send_json({"type": "error", "data": "The interview hasn't started yet. Please start again."})
+        return
+    answer = _clip(answer, 6000)
+    idx = state["current_question_index"]
+    current = state["interview_questions"][idx]
+    current["answer"] = answer
+    instruction = _next_question_instruction(state)
+    empty = (not answer) or bool(TIMEOUT_ANSWER_RE.search(answer))
+
+    prompt = f"""
+You are interviewing a candidate and scoring each answer fairly.
+{_context(state)}
+Question: "{current['question']}"
+Candidate's answer: "{answer or '(no answer)'}"
+
+1. Give short, constructive feedback on the answer (clarity, relevance, concrete examples).
+2. Score the answer from 0 to 100: 85-100 a strong, specific and relevant answer with real examples; 60-84 relevant but missing detail; 30-59 vague or only partly relevant; 0-29 off-topic, empty, a refusal, or clearly copied generic text. Length alone earns nothing.
+3. Explain the score in one sentence.
+{FAIRNESS_RULE}
+"""
+    if instruction:
+        prompt += f"4. Then ask the next question. {instruction}\n"
+    else:
+        prompt += "4. This was the last question, so do not ask another one (use null).\n"
+    prompt += f"""
+Write the feedback, the reason and the question in {state['lang_name']}.
+Return JSON only: {{"feedback": "...", "score": 0, "score_reason": "...", "next_question": "..." or null}}
+"""
+    data = await hf_generate_json(prompt, max_new_tokens=500, temperature=0.3)
+    feedback = _clip(data.get("feedback"), 2000) or "Thank you for your answer."
+    score = 0 if empty else _score(data.get("score"))
+    reason = _clip(data.get("score_reason"), 400)
+    if empty:
+        reason = reason or "No answer was given."
+    next_q = _clip(data.get("next_question"), 1000) if instruction else ""
+    if next_q.lower() in ("null", "none"):
+        next_q = ""
+    asked = [q["question"] for q in state["interview_questions"]]
+    if instruction and (not next_q or any(_same_question(next_q, q) for q in asked)):
+        try:
+            next_q = await _ask_question(state, instruction, asked)
+        except Exception:
+            next_q = next_q or ""
+
+    current.update({"feedback": feedback, "score": score, "reason": reason})
+
+    if next_q:
+        state["current_question_index"] += 1
+        state["interview_questions"].append({"question": next_q, "answer": "", "feedback": ""})
+        await send_question(websocket, state, next_q, feedback=feedback, as_feedback=True)
+        return
+
+    state["interview_complete"] = True
+    await websocket.send_json({"type": "feedback", "feedback": feedback, "next_question": None})
+
+    transcript = "".join(
+        f"\nQ{i+1}: {item['question']}\nAnswer: {item['answer']}\nScore: {item.get('score', 0)}\nFeedback: {item['feedback']}\n"
+        for i, item in enumerate(state["interview_questions"])
+    )
+    summary_prompt = f"""
+Write a short report for the hiring manager about this interview.
+{_context(state)}
+Interview transcript:{transcript}
+
+Use Markdown with these headings: "Overall performance", "Strengths", "Areas to probe further", "Recommendation".
+Keep it under 250 words, write it in {state['lang_name']}, and remember the hiring manager makes the final decision. {FAIRNESS_RULE}
+"""
+    try:
+        summary_text = await hf_generate_text(summary_prompt, max_new_tokens=700, temperature=0.4)
+    except Exception as e:
+        logger.error(f"Summary failed for client {client_id}: {e}")
+        summary_text = ""
+    state["interview_summary"] = summary_text
+    answers = [
+        {"question": q["question"], "answer": q["answer"], "feedback": q.get("feedback", ""),
+         "score": int(q.get("score", 0)), "reason": q.get("reason", "")}
+        for q in state["interview_questions"]
+    ]
+    interview_score = round(sum(a["score"] for a in answers) / len(answers)) if answers else 0
+    token = sign("interview", {
+        "answers": answers, "score": interview_score, "summary": summary_text,
+        "jh": text_hash(state["job_description"]), "rh": text_hash(state["resume_content"]),
+    }, RESUME_TOKEN_TTL)
+    await websocket.send_json({"type": "summary", "data": summary_text})
+    await websocket.send_json({"type": "result", "data": {"answers": answers, "score": interview_score, "summary": summary_text, "token": token}})
+    await websocket.send_json({"type": "interview_complete"})
 
 
 @app.websocket("/ws/interview")
 async def websocket_endpoint(websocket: WebSocket):
     client_id = id(websocket)
     session_states[client_id] = {
-        "chat_history": [],
-        "job_role": None,
-        "language": "en-US",
-        "job_description": None,
-        "resume_content": None,
-        "interview_questions": [],
-        "current_question_index": 0,
-        "interview_summary": None,
-        "interview_started": False,
-        "interview_complete": False,
-        "cv_questions_asked": 0,
-        "general_questions_asked": 0,
-        "total_questions_limit": 4
+        "job_role": None, "language": "en-US", "lang_name": "English", "job_description": "", "resume_content": "",
+        "interview_questions": [], "current_question_index": 0, "interview_summary": None,
+        "interview_started": False, "interview_complete": False,
+        "cv_questions_asked": 0, "general_questions_asked": 0, "total_questions_limit": 4, "voice": False,
     }
-    logger.info(f"WebSocket connection established: {client_id}")
+    ip = client_ip(websocket)
     await websocket.accept()
-    logger.info("connection open")
 
     try:
         while True:
             message = await websocket.receive_json()
-            logger.info(f"Received WebSocket message from client {client_id}, type: {message['type']}")
+            if not isinstance(message, dict) or "type" not in message:
+                await websocket.send_json({"type": "error", "data": "Unexpected message."})
+                continue
+            state = session_states[client_id]
+            kind = message["type"]
+            data = message.get("data") or {}
 
-            session_state = session_states[client_id]
-
-            if message["type"] == "start_interview":
-                session_state["job_role"] = message["data"]["jobRole"]
-                session_state["language"] = message["data"]["language"]
-                session_state["job_description"] = message["data"].get("jobDescription", "")
-                session_state["resume_content"] = message["data"].get("resumeContent", "")
-                try:
-                    q_count = int(message["data"].get("questionCount") or 0)
-                    session_state["total_questions_limit"] = max(1, min(20, q_count)) if q_count > 0 else 4
-                except Exception:
-                    session_state["total_questions_limit"] = 4
-                session_state["interview_started"] = True
-                session_state["interview_complete"] = False
-                session_state["interview_questions"] = []
-                session_state["current_question_index"] = 0
-                session_state["chat_history"] = []
-                session_state["interview_summary"] = None
-                session_state["cv_questions_asked"] = 0
-                session_state["general_questions_asked"] = 0
-
-                initial_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-
-Your first task is to ask a question to verify a *personal detail or general experience* mentioned in their resume.
-Make the conversation personal and engaging. Start the question with a phrase like 'I noticed on your resume...' or 'Could you tell me more about...'
-The question should be concise and professional. Please respond in {session_state['language']}.
-""".strip()
-
-                session_state["chat_history"].append({"role": "user", "parts": [{"text": initial_prompt}]})
-
-                try:
-                    logger.info(f"Calling HuggingFace API for first question (personal CV) for client {client_id}...")
-                    question_prompt = initial_prompt + "\n\nReturn only the question as plain text."
-                    question = await hf_generate_text(question_prompt, max_new_tokens=128, temperature=0.7)
-                    logger.info(f"Received first question from HuggingFace for client {client_id}.")
-                    session_state["chat_history"].append({"role": "model", "parts": [{"text": question}]})
-                    session_state["interview_questions"].append({"question": question, "answer": "", "feedback": ""})
-                    session_state["cv_questions_asked"] += 1
-                    await websocket.send_json({"type": "question", "data": question})
-                    logger.info(f"Sent first personalized CV question to client {client_id}")
-                except httpx.TimeoutException:
-                    logger.error(f"HuggingFace API call for first question timed out for client {client_id}.")
-                    await websocket.send_json({"type": "error", "data": "AI response timed out for first question. Please try again."})
-                except Exception as e:
-                    logger.error(f"Error generating first question for client {client_id}: {e}", exc_info=True)
-                    await websocket.send_json({"type": "error", "data": f"Failed to generate first question: {e}"})
-
-            elif message["type"] == "audio_chunk":
-                logger.warning("Received 'audio_chunk' type, which is not expected for continuous streaming.")
-                await websocket.send_json({"type": "error", "data": "Unexpected audio chunk received. Please ensure full audio blob is sent on stop."})
-
-            elif message["type"] == "audio_blob":
-                audio_data = message["data"]
-                audio_bytes = base64.b64decode(audio_data.split(",")[1])
-
-                try:
-                    # Load the audio from bytes
-                    audio_segment = AudioSegment.from_file(io.BytesIO(audio_bytes), format="webm")
-                except Exception as e:
-                    logger.error(f"Error loading audio blob for client {client_id}: {e}", exc_info=True)
-                    await websocket.send_json({"type": "error", "data": f"Audio loading error: {e}"})
-                    continue
-
-                # If no audio detected at all
-                if len(audio_segment) <= 0:
-                    logger.warning("Received audio blob but it was empty or contained no discernible sound.")
-                    await websocket.send_json({"type": "transcription", "data": "No discernible speech detected. Please speak clearly."})
-                    continue
-
-                # Remove silence and convert to wav for STT
-                audio_chunks_list = silence.split_on_silence(
-                    audio_segment,
-                    min_silence_len=500,
-                    silence_thresh=-35,
-                    keep_silence=100
-                )
-
-                trimmed_audio = AudioSegment.empty()
-                if audio_chunks_list:
-                    for chunk in audio_chunks_list:
-                        trimmed_audio += chunk
-                else:
-                    logger.warning("No non-silent audio detected after splitting.")
-                    await websocket.send_json({"type": "transcription", "data": "No discernible speech detected."})
-                    continue
-
-                if len(trimmed_audio) == 0:
-                    logger.warning("Trimmed audio is empty after silence removal.")
-                    await websocket.send_json({"type": "transcription", "data": "No discernible speech detected."})
-                    continue
-
-                wav_audio_bytes_io = io.BytesIO()
-                trimmed_audio.export(wav_audio_bytes_io, format="wav")
-                wav_audio_bytes_io.seek(0)
-
-                # Speech-to-text and interview logic
-                try:
-                    with sr.AudioFile(wav_audio_bytes_io) as source:
-                        audio_listened = r.record(source)
-                    try:
-                        transcription = r.recognize_google(audio_listened, language=session_state["language"])
-                    except sr.UnknownValueError:
-                        logger.warning(f"Speech recognition could not understand audio for client {client_id}.")
-                        await websocket.send_json({"type": "transcription", "data": "No discernible speech detected. Please speak clearly."})
+            try:
+                if kind == "start_interview":
+                    if not interview_limiter.allow(ip):
+                        await websocket.send_json({"type": "error", "data": "Too many interviews from this network. Please try again later."})
                         continue
-                    except sr.RequestError as e:
-                        logger.error(f"Speech recognition service request failed for client {client_id}: {e}", exc_info=True)
-                        await websocket.send_json({"type": "error", "data": "Speech-to-text service is unavailable. Please type your answer or try dictation again later."})
-                        continue
-
-                    logger.info(f"Transcription for client {client_id}: {transcription}")
-                    await websocket.send_json({"type": "transcription", "data": transcription})
-
-                    if session_state["interview_questions"]:
-                        session_state["interview_questions"][session_state["current_question_index"]]["answer"] = transcription
-
-                    # --- Determine Next Question Type and Generate Prompt ---
-                    next_question_prompt = ""
-                    current_total_questions = len(session_state["interview_questions"])
-
-                    if current_total_questions < session_state["total_questions_limit"]:
-                        if session_state["cv_questions_asked"] == 1:
-                            next_question_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-The candidate just answered the question: "{session_state['interview_questions'][session_state['current_question_index']]['question']}"
-Candidate's answer: "{transcription}"
-
-Now, your next task is to ask a question to verify a *specific skill or project experience* mentioned in their resume.
-Make the conversation personal and engaging. Start the question with a phrase like 'As you mentioned in your CV, you have experience with...' or 'Regarding your project on X, could you elaborate on...'.
-Ensure this question is different from the previous CV question.
-The question should be concise and professional. Please respond in {session_state['language']}.
-""".strip()
-                            session_state["cv_questions_asked"] += 1
-                        elif session_state["cv_questions_asked"] == 2 and session_state["general_questions_asked"] < 2:
-                            next_question_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-The candidate just answered the question: "{session_state['interview_questions'][session_state['current_question_index']]['question']}"
-Candidate's answer: "{transcription}"
-
-Now, ask a *general interview question* relevant to the {session_state['job_role']} role and the job description.
-This question should not be directly about their resume content.
-Make the conversation personal and engaging.
-The question should be concise and professional. Please respond in {session_state['language']}.
-""".strip()
-                            session_state["general_questions_asked"] += 1
-                        else:
-                            next_question_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-The candidate just answered the question: "{session_state['interview_questions'][session_state['current_question_index']]['question']}"
-Candidate's answer: "{transcription}"
-
-Ask the next relevant interview question for a {session_state['job_role']} role,
-considering the job description and resume.
-Make the conversation personal and engaging.
-The question should be concise and professional. Please respond in {session_state['language']}.
-""".strip()
-                    else:
-                        next_question_prompt = None
-
-                    feedback_and_next_question_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-The candidate just answered the question: "{session_state['interview_questions'][session_state['current_question_index']]['question']}"
-Candidate's answer: "{transcription}"
-
-Provide constructive feedback on their answer. Focus on clarity, completeness, relevance, and impact.
-""".strip()
-
-                    if next_question_prompt:
-                        feedback_and_next_question_prompt += f"""
-
-After the feedback, ask the next question based on the following instruction:
-{next_question_prompt}
-"""
-                    else:
-                        feedback_and_next_question_prompt += """
-
-This is the final question of the interview. Do not ask a new question.
-"""
-
-                    feedback_and_next_question_prompt += f"""
-
-The feedback and question should be concise and professional.
-Please respond in {session_state['language']}.
-
-Your response should be a JSON object with the following structure:
-{{
-    "feedback": "string",
-    "next_question": "string | null"
-}}
-"""
-
-                    session_state["chat_history"].append({"role": "user", "parts": [{"text": feedback_and_next_question_prompt}]})
-
+                    state["job_role"] = _clip(data.get("jobRole"), 200) or "the role"
+                    state["language"] = _clip(data.get("language"), 10) or "en-US"
+                    state["lang_name"] = language_name(state["language"])
+                    state["job_description"] = _clip(data.get("jobDescription"), 20000)
+                    state["resume_content"] = _clip(data.get("resumeContent"), MAX_RESUME_CHARS)
+                    state["voice"] = bool(data.get("voice", False))
                     try:
-                        logger.info(f"Calling HuggingFace API for feedback/next question for client {client_id} (audio input).")
-                        feedback_data = await hf_generate_json(feedback_and_next_question_prompt, max_new_tokens=256, temperature=0.4)
-                        logger.info(f"Received feedback/next question from HuggingFace for client {client_id} (audio input).")
+                        q_count = int(data.get("questionCount") or 0)
+                    except Exception:
+                        q_count = 0
+                    state["total_questions_limit"] = max(1, min(20, q_count)) if q_count > 0 else 4
+                    state.update({"interview_started": True, "interview_complete": False, "interview_questions": [],
+                                  "current_question_index": 0, "interview_summary": None,
+                                  "cv_questions_asked": 0, "general_questions_asked": 0})
+                    await websocket.send_json({"type": "voice_info", "data": {
+                        "natural": bool(state["voice"] and tts_supported(state["language"])),
+                    }})
+                    question = await _ask_question(
+                        state,
+                        "Ask a first, friendly question that checks a personal detail or general experience mentioned in the resume. "
+                        "Start with something like 'I noticed on your resume...' and keep it to one question.",
+                        [],
+                    )
+                    state["interview_questions"].append({"question": question, "answer": "", "feedback": ""})
+                    state["cv_questions_asked"] = 1
+                    await send_question(websocket, state, question)
 
-                        feedback_text = feedback_data.get("feedback", "No feedback provided.")
-                        next_question_text = feedback_data.get("next_question")
-
-                        if next_question_prompt and (not next_question_text or not str(next_question_text).strip()):
-                            try:
-                                fallback_prompt = next_question_prompt + "\n\nReturn only the question as plain text."
-                                next_question_text = await hf_generate_text(fallback_prompt, max_new_tokens=128, temperature=0.6)
-                            except Exception:
-                                next_question_text = None
-
-                        session_state["interview_questions"][session_state["current_question_index"]]["feedback"] = feedback_text
-                        session_state["chat_history"].append({"role": "model", "parts": [{"text": feedback_text}]})
-
-                        if next_question_text:
-                            session_state["chat_history"].append({"role": "model", "parts": [{"text": next_question_text}]})
-                            session_state["current_question_index"] += 1
-                            session_state["interview_questions"].append(
-                                {"question": next_question_text, "answer": "", "feedback": ""}
-                            )
-                            await websocket.send_json({"type": "feedback", "feedback": feedback_text, "next_question": next_question_text})
-                            logger.info(f"Sent feedback and next question to client {client_id}")
+                elif kind == "transcribe_audio":
+                    # Voice answers: only turn speech into text; the candidate reviews it and sends it as text.
+                    try:
+                        text = await run_in_threadpool(transcribe_audio, data if isinstance(data, str) else data.get("audio", ""), state["language"])
+                        await websocket.send_json({"type": "transcription", "data": text})
+                    except SpeechProblem as p:
+                        if p.kind == "no_speech":
+                            await websocket.send_json({"type": "transcription", "data": p.message})
                         else:
-                            session_state["interview_complete"] = True
-                            await websocket.send_json({"type": "feedback", "feedback": feedback_text, "next_question": None})
-                            logger.info(f"Sent final feedback to client {client_id}, interview complete.")
+                            await websocket.send_json({"type": "error", "data": p.message})
 
-                            summary_prompt = f"""
-Based on the following interview transcript for a {session_state['job_role']} position,
-considering the job description: {session_state['job_description']}
-and the candidate's resume: {session_state['resume_content']},
-provide a comprehensive summary of the candidate's performance and key areas for improvement.
-Structure the summary with clear headings like "Overall Performance", "Strengths", "Areas for Improvement", and "Actionable Tips".
-Use Markdown formatting for readability.
-The summary should be in {session_state['language']}.
+                elif kind == "audio_blob":
+                    # Older pages send the recording as the answer itself.
+                    try:
+                        text = await run_in_threadpool(transcribe_audio, data, state["language"])
+                    except SpeechProblem as p:
+                        if p.kind == "no_speech":
+                            await websocket.send_json({"type": "transcription", "data": p.message})
+                        else:
+                            await websocket.send_json({"type": "error", "data": p.message})
+                        continue
+                    await websocket.send_json({"type": "transcription", "data": text})
+                    await run_answer(websocket, client_id, state, text)
 
-Interview Transcript:
-""".strip()
+                elif kind == "text_answer":
+                    await run_answer(websocket, client_id, state, data.get("answer", "") if isinstance(data, dict) else str(data))
 
-                            for i, item in enumerate(session_state["interview_questions"]):
-                                summary_prompt += f"\nQ{i+1}: {item['question']}\nAnswer: {item['answer']}\nFeedback: {item['feedback']}\n"
-
-                            session_state["chat_history"].append({"role": "user", "parts": [{"text": summary_prompt}]})
-
-                            try:
-                                logger.info(f"Calling HuggingFace API for interview summary for client {client_id}.")
-                                summary_text = await hf_generate_text(summary_prompt, max_new_tokens=512, temperature=0.5)
-                                logger.info(f"Received interview summary from HuggingFace for client {client_id}.")
-                                session_state["interview_summary"] = summary_text
-                                await websocket.send_json({"type": "summary", "data": summary_text})
-                                logger.info(f"Sent interview summary to client {client_id}")
-                                await websocket.send_json({"type": "interview_complete"})
-                            except httpx.TimeoutException:
-                                logger.error(f"HuggingFace API call for interview summary timed out for client {client_id}.")
-                                await websocket.send_json({"type": "error", "data": "AI response timed out. Please try again."})
-                            except Exception as e:
-                                logger.error(f"Error generating interview summary for client {client_id}: {e}", exc_info=True)
-                                await websocket.send_json({"type": "error", "data": f"Failed to generate summary: {e}"})
-
-                    except httpx.TimeoutException:
-                        logger.error(f"HuggingFace API call for feedback/next question timed out for client {client_id} (audio input).")
-                        await websocket.send_json({"type": "error", "data": "AI response timed out. Please try again."})
-                    except Exception as e:
-                        logger.error(f"Error during transcription or feedback generation for client {client_id}: {e}", exc_info=True)
-                        await websocket.send_json({"type": "error", "data": f"Processing error: {e}"})
-
-                except Exception as e:
-                    logger.error(f"Error processing audio blob for client {client_id}: {e}", exc_info=True)
-                    await websocket.send_json({"type": "error", "data": f"Audio processing error: {e}"})
-
-            elif message["type"] == "text_answer":
-                text_answer = message["data"]["answer"]
-                logger.info(f"Received text answer from client {client_id}: {text_answer}")
-
-                if session_state["interview_questions"]:
-                    session_state["interview_questions"][session_state["current_question_index"]]["answer"] = text_answer
-
-                next_question_prompt = ""
-                current_total_questions = len(session_state["interview_questions"])
-
-                if current_total_questions < session_state["total_questions_limit"]:
-                    if session_state["cv_questions_asked"] == 1:
-                        next_question_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-The candidate just answered the question: "{session_state['interview_questions'][session_state['current_question_index']]['question']}"
-Candidate's answer: "{text_answer}"
-
-Now, your next task is to ask a question to verify a *specific skill or project experience* mentioned in their resume.
-Make the conversation personal and engaging. Start the question with a phrase like 'As you mentioned in your CV, you have experience with...' or 'Regarding your project on X, could you elaborate on...'.
-Ensure this question is different from the previous CV question.
-The question should be concise and professional. Please respond in {session_state['language']}.
-""".strip()
-                        session_state["cv_questions_asked"] += 1
-                    elif session_state["cv_questions_asked"] == 2 and session_state["general_questions_asked"] < 2:
-                        next_question_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-The candidate just answered the question: "{session_state['interview_questions'][session_state['current_question_index']]['question']}"
-Candidate's answer: "{text_answer}"
-
-Now, ask a *general interview question* relevant to the {session_state['job_role']} role and the job description.
-This question should not be directly about their resume content.
-Make the conversation personal and engaging.
-The question should be concise and professional. Please respond in {session_state['language']}.
-""".strip()
-                        session_state["general_questions_asked"] += 1
-                    else:
-                        next_question_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-The candidate just answered the question: "{session_state['interview_questions'][session_state['current_question_index']]['question']}"
-Candidate's answer: "{text_answer}"
-
-Ask the next relevant interview question for a {session_state['job_role']} role,
-considering the job description and resume.
-Make the conversation personal and engaging.
-The question should be concise and professional. Please respond in {session_state['language']}.
-""".strip()
                 else:
-                    next_question_prompt = None
+                    await websocket.send_json({"type": "error", "data": f"Unexpected WebSocket message type: {kind}"})
 
-                feedback_and_next_question_prompt = f"""
-You are an AI Interview Coach for a {session_state['job_role']} position.
-The job description is: {session_state['job_description']}
-The candidate's resume content is: {session_state['resume_content']}
-The candidate just answered the question: "{session_state['interview_questions'][session_state['current_question_index']]['question']}"
-Candidate's answer: "{text_answer}"
-
-Provide constructive feedback on their answer. Focus on clarity, completeness, relevance, and impact.
-""".strip()
-
-                if next_question_prompt:
-                    feedback_and_next_question_prompt += f"""
-
-After the feedback, ask the next question based on the following instruction:
-{next_question_prompt}
-"""
-                else:
-                    feedback_and_next_question_prompt += """
-
-This is the final question of the interview. Do not ask a new question.
-"""
-
-                feedback_and_next_question_prompt += f"""
-
-The feedback and question should be concise and professional.
-Please respond in {session_state['language']}.
-
-Your response should be a JSON object with the following structure:
-{{
-    "feedback": "string",
-    "next_question": "string | null"
-}}
-"""
-
-                session_state["chat_history"].append({"role": "user", "parts": [{"text": feedback_and_next_question_prompt}]})
-
-                try:
-                    logger.info(f"Calling HuggingFace API for feedback/next question for client {client_id} (text input).")
-                    feedback_data = await hf_generate_json(feedback_and_next_question_prompt, max_new_tokens=256, temperature=0.4)
-                    logger.info(f"Received feedback/next question from HuggingFace for client {client_id} (text input).")
-
-                    feedback_text = feedback_data.get("feedback", "No feedback provided.")
-                    next_question_text = feedback_data.get("next_question")
-
-                    if next_question_prompt and (not next_question_text or not str(next_question_text).strip()):
-                        try:
-                            fallback_prompt = next_question_prompt + "\n\nReturn only the question as plain text."
-                            next_question_text = await hf_generate_text(fallback_prompt, max_new_tokens=128, temperature=0.6)
-                        except Exception:
-                            next_question_text = None
-
-                    session_state["interview_questions"][session_state["current_question_index"]]["feedback"] = feedback_text
-                    session_state["chat_history"].append({"role": "model", "parts": [{"text": feedback_text}]})
-
-                    if next_question_text:
-                        session_state["chat_history"].append({"role": "model", "parts": [{"text": next_question_text}]})
-                        session_state["current_question_index"] += 1
-                        session_state["interview_questions"].append(
-                            {"question": next_question_text, "answer": "", "feedback": ""}
-                        )
-                        await websocket.send_json({"type": "feedback", "feedback": feedback_text, "next_question": next_question_text})
-                        logger.info(f"Sent feedback and next question (text) to client {client_id}")
-                    else:
-                        session_state["interview_complete"] = True
-                        await websocket.send_json({"type": "feedback", "feedback": feedback_text, "next_question": None})
-                        logger.info(f"Sent final feedback (text) to client {client_id}, interview complete.")
-
-                        summary_prompt = f"""
-Based on the following interview transcript for a {session_state['job_role']} position,
-considering the job description: {session_state['job_description']},
-and the candidate's resume: {session_state['resume_content']},
-provide a comprehensive summary of the candidate's performance and key areas for improvement.
-Structure the summary with clear headings like "Overall Performance", "Strengths", "Areas for Improvement", and "Actionable Tips".
-Use Markdown formatting for readability.
-The summary should be in {session_state['language']}.
-
-Interview Transcript:
-""".strip()
-
-                        for i, item in enumerate(session_state["interview_questions"]):
-                            summary_prompt += f"\nQ{i+1}: {item['question']}\nAnswer: {item['answer']}\nFeedback: {item['feedback']}\n"
-
-                        session_state["chat_history"].append({"role": "user", "parts": [{"text": summary_prompt}]})
-
-                        try:
-                            logger.info(f"Calling HuggingFace API for interview summary for client {client_id}.")
-                            summary_text = await hf_generate_text(summary_prompt, max_new_tokens=512, temperature=0.5)
-                            logger.info(f"Received interview summary from HuggingFace for client {client_id}.")
-                            session_state["interview_summary"] = summary_text
-                            await websocket.send_json({"type": "summary", "data": summary_text})
-                            logger.info(f"Sent interview summary (text) to client {client_id}")
-                            await websocket.send_json({"type": "interview_complete"})
-                        except httpx.TimeoutException:
-                            logger.error(f"HuggingFace API call for interview summary timed out for client {client_id}.")
-                            await websocket.send_json({"type": "error", "data": "AI response timed out. Please try again."})
-                        except Exception as e:
-                            logger.error(f"Error generating interview summary for client {client_id}: {e}", exc_info=True)
-                            await websocket.send_json({"type": "error", "data": f"Failed to generate summary: {e}"})
-
-                except httpx.TimeoutException:
-                    logger.error(f"HuggingFace API call for feedback/next question timed out for client {client_id} (text input).")
-                    await websocket.send_json({"type": "error", "data": "AI response timed out. Please try again."})
-                except Exception as e:
-                    logger.error(f"Error during text answer processing or feedback generation for client {client_id}: {e}", exc_info=True)
-                    await websocket.send_json({"type": "error", "data": f"Processing error: {e}"})
-
-            else:
-                logger.warning(f"Unexpected WebSocket message type: {message['type']}")
-                await websocket.send_json({"type": "error", "data": f"Unexpected WebSocket message type: {message['type']}"})
+            except HTTPException as e:
+                await websocket.send_json({"type": "error", "data": str(e.detail)})
+            except httpx.TimeoutException:
+                await websocket.send_json({"type": "error", "data": "AI response timed out. Please try again."})
+            except WebSocketDisconnect:
+                raise
+            except Exception as e:
+                logger.error(f"Interview step failed for client {client_id}: {e}", exc_info=True)
+                await websocket.send_json({"type": "error", "data": f"Processing error: {e}"})
 
     except WebSocketDisconnect:
         logger.info(f"Client disconnected from WebSocket. ID: {client_id}")
-        if client_id in session_states:
-            del session_states[client_id]
-            logger.info(f"Cleaned up session state for disconnected client: {client_id}")
     except RuntimeError as e:
         logger.warning(f"RuntimeError in websocket endpoint (likely connection closed): {e}")
     except Exception as e:
         logger.critical(f"An unhandled error occurred in WebSocket endpoint: {e}", exc_info=True)
     finally:
-        logger.info("WebSocket connection handler exiting.")
+        session_states.pop(client_id, None)
 
 
 class DocumentSummaryRequest(BaseModel):

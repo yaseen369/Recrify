@@ -5,8 +5,12 @@ Recrify runs as two parts:
 - **Frontend** (React, `frontend/`): a static site. Suggested host: Cloudflare Pages (free).
 - **Backend** (FastAPI + WebSockets, `backend/`): a Docker web service. Suggested host: Railway free plan (no card needed).
 
-No database is needed to run the app. Jobs, applications and the HR view are stored in the
-visitor's browser (localStorage). PostgreSQL is only used by `backend/seed_demo_data.py`.
+- **Database** (PostgreSQL, for example a free Supabase project): company accounts, roles, candidates
+  and notes. Without `DATABASE_URL` the backend uses a local SQLite file, which is fine for local runs
+  but is wiped whenever the host rebuilds the server.
+
+The sample company (`#/c/demo`) and the demo workspace keep their data in the visitor's browser
+and need no account.
 
 Never commit API keys. Put them only in the host's secret / environment settings.
 
@@ -29,12 +33,37 @@ Never commit API keys. Put them only in the host's secret / environment settings
 | `ALLOWED_ORIGINS` | Frontend address, e.g. `https://recrify.pages.dev` |
 | `MAX_UPLOAD_MB` | Optional, default `5` |
 | `HF_FALLBACK_MODEL` | Optional, model to try once if the main model is retired |
+| `DATABASE_URL` | PostgreSQL connection string (secret), see "Database" below |
+| `AUTH_SECRET` | Long random text, at least 32 characters (secret). Signs sign-ins and applications |
+| `TTS_MODEL` | Optional, default `@cf/deepgram/aura-2-en`; `off` turns the natural voice off |
+| `TTS_VOICE` | Optional, default `helena` |
+| `UPLOADS_PER_HOUR`, `INTERVIEWS_PER_HOUR` | Optional, per network, default `20` each |
 
 Railway sets `PORT` itself; the Dockerfile uses it.
 
 5. After deploy, opening `https://<service>.up.railway.app/health` should show
-   `{"status":"ok", ..., "ai_configured": true}`. If `ai_configured` is false, `ai_url_problem`
+   `{"status":"ok", ..., "ai_configured": true, "database": "postgres", "database_ok": true,
+   "auth_secret_set": true, "natural_voice": true}`. If `ai_configured` is false, `ai_url_problem`
    says what to fix. Stray quotes or spaces around variable values are ignored.
+
+### Database (Supabase, free)
+
+1. In Supabase, create a project (or use an existing one) and note its database password.
+2. Project > Connect > choose the **Session pooler** connection string (it works over IPv4, which
+   Railway needs). It looks like
+   `postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`.
+3. Put it in Railway as `DATABASE_URL`, with the real password in place of `<password>`.
+   The backend creates its four tables (`recrify_companies`, `recrify_jobs`, `recrify_applications`,
+   `recrify_sourced`) on first start.
+
+### Interviewer voice
+
+English questions are read aloud by Cloudflare's Deepgram Aura 2 voice, through the same token and
+account as the AI. It uses about 2,700 of the 10,000 free daily Workers AI units per 1,000 characters,
+so a 4-question interview costs roughly 1,500 units for the voice. Set `TTS_MODEL=@cf/deepgram/aura-1`
+to halve that, or `off` to use only the browser's voice. Cloudflare has no Arabic voice yet, so Arabic,
+Turkish and French questions use the most natural voice the candidate's browser has. When the free
+daily units run out, the server pauses the natural voice for 10 minutes and the browser voice takes over.
 
 The free plan includes $5 of usage a month. The service sleeps after a few minutes without
 traffic and wakes on the next request. The backend uses about 85 MB of memory in testing.
@@ -61,8 +90,8 @@ The backend calls any OpenAI-compatible chat completions endpoint.
 ## 2. Frontend on Cloudflare Pages
 
 1. Workers & Pages > Create > Pages > connect `yaseen369/Recrify`.
-2. Framework preset: Create React App. Root directory: `frontend`.
-   Build command: `npm run build`. Output directory: `build`.
+2. Framework preset: None. Build command: `cd frontend && npm install && npm run build`.
+   Output directory: `frontend/build`.
 3. Environment variable: `REACT_APP_API_BASE=https://<service>.up.railway.app` (no trailing slash needed).
    The WebSocket address is derived from it (`wss://.../ws/interview`).
 4. After the first deploy, put the Pages address into the backend's `ALLOWED_ORIGINS`.
