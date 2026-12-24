@@ -4,6 +4,8 @@ Recrify helps HR teams screen candidates faster. It scores resumes against a job
 
 Graduation project, B.Sc. Software Engineering, Near East University (2026). Supervisor: Prof. Dr. Fadi Al-Turjman.
 
+🔗 **Live app:** https://recrify.pages.dev (site on Cloudflare Pages, API on Railway, AI on Cloudflare Workers AI)
+
 | Candidate portal | HR dashboard |
 | --- | --- |
 | ![Candidate portal](docs/candidate-portal.png) | ![HR dashboard](docs/hr-dashboard.png) |
