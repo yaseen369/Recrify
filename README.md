@@ -12,65 +12,61 @@ Graduation project, B.Sc. Software Engineering, Near East University (2026). Sup
 
 ## Features
 
-**For candidates**
-- Pick a job and read its requirements
-- Upload a resume (PDF, DOCX or TXT) and get an ATS-style evaluation: match score, strengths, gaps and missing keywords
-- Take a live AI interview over WebSockets, answering by text or voice, with feedback on each answer and a final summary
+**For companies**
+- Sign up and post a first role in about two minutes, starting from ready-made role descriptions (English and Arabic)
+- A public careers page per company (`#/c/<company>`) to share on LinkedIn, WhatsApp or a website
+- Candidates ranked by a weighted final score, with the reasons: which requirements the resume meets and the evidence for each, plus a score and a reason for every interview answer
+- Shortlist, reject or mark as hired, keep private notes, and send ready-made email or WhatsApp messages in the candidate's language
+- Open and close roles, export candidates to Excel, download Word reports, and keep a sourcing pipeline
+- Accounts and data stored in PostgreSQL, so the whole team sees the same candidates on every device
+- A demo workspace that runs in the browser without an account, filled with 20 sample roles (English and Arabic) and 140 made-up applicants
 
-**For HR**
-- Create jobs with a description, question count, time limit and resume/interview scoring weights
-- Rank candidates by weighted final score and shortlist the top N
-- Download a DOCX evaluation report per candidate (scores, ATS details, interview Q&A and feedback)
-- Load demo data (3 jobs, 20 applicants) to try the ranking and reports
+**For candidates**
+- A public job board (`#/jobs`) with every open role from every company, with search and filters for location, company and language
+- Apply from any phone in Arabic or English, with a resume in Arabic or English (PDF, DOCX or TXT)
+- A short AI interview: type or speak on any question, with questions read aloud by a natural voice
+- A reference code to check where the application stands at any time
+
+**Fairness and privacy**
+- The AI is told to ignore name, gender, age, nationality, religion and other personal details
+- Candidates agree before applying; recruiters make every decision
+- Scores are signed by the server, so a candidate can't change them in the browser
 
 ## Tech stack
 
 | Layer | Technology |
 | --- | --- |
-| Frontend | React |
+| Frontend | React, Arabic and English interface with right-to-left layout |
 | Backend | Python, FastAPI, WebSockets |
-| Database | PostgreSQL with SQLAlchemy |
-| AI | Hugging Face Inference API (OpenAI-compatible chat completion) |
+| Database | PostgreSQL with SQLAlchemy (SQLite for local runs) |
+| AI | Any OpenAI-compatible chat API (Cloudflare Workers AI Llama 3.3 in production) |
+| Voice | Cloudflare Workers AI Deepgram Aura for questions; SpeechRecognition and pydub for spoken answers |
 | Documents | PyPDF2 for resume parsing, python-docx for reports |
-| Voice (optional) | SpeechRecognition, pydub |
 
 ## How it works
 
-1. The candidate uploads a resume. The backend extracts the text and asks the LLM for a structured JSON evaluation against the job requirements.
-2. The interview runs on `/ws/interview`. The backend keeps per-session state, generates each question, scores the answer and sends feedback, then closes with a summary.
-3. Final score = resume score × resume weight + interview score × interview weight, using the weights HR set for the job.
-4. HR views the ranked list and exports a DOCX report through `/generate_summary_document`.
+1. The candidate uploads a resume. The backend extracts the text and asks the LLM to compare it with the role, requirement by requirement, with evidence from the resume. The result is signed by the server.
+2. The interview runs on `/ws/interview`. The backend asks questions about the resume and the role, scores each answer from 0 to 100 with a reason, and closes with a summary for the hiring team.
+3. Final score = resume score × resume weight + interview score × interview weight, using the weights the company set for the role. The server checks the signatures and calculates it.
+4. The company reviews the ranked list, decides, and exports reports.
 
 ## Run it locally
 
-Requirements: Python 3.10+, Node.js 18+, PostgreSQL 14+.
+Requirements: Python 3.10+, Node.js 18+.
 
-**1. Database**
+**1. Backend**
 
-```sql
-CREATE DATABASE ai_interview_db;
-```
-
-**2. Backend**
-
-Create `backend/.env`:
-
-```env
-HF_API_KEY=your_hugging_face_token
-HF_MODEL_NAME=meta-llama/Meta-Llama-3-8B-Instruct
-DATABASE_URL=postgresql://postgres:YOUR_PASSWORD@localhost:5432/ai_interview_db
-```
+Copy `backend/.env.example` to `backend/.env` and fill in the AI settings. Without `DATABASE_URL`, a local SQLite file is used.
 
 ```bash
 cd backend
 python -m venv venv
 venv\Scripts\activate        # Windows (macOS/Linux: source venv/bin/activate)
 pip install -r requirements.txt
-python seed_demo_data.py     # optional demo data
 uvicorn main:app --reload    # http://127.0.0.1:8000
 ```
 
-**3. Frontend**
+**2. Frontend**
 
 ```bash
 cd frontend
@@ -78,11 +74,12 @@ npm install
 npm start                    # http://localhost:3000
 ```
 
-The HR login (`hr` / `123456`) is a demo credential for local testing only.
+Deployment steps are in [DEPLOY.md](DEPLOY.md).
 
 ## Testing
 
-Covered by documented functional test cases and a user acceptance checklist, including scoring math, interview question limits, invalid and empty uploads, report contents, WebSocket reconnects and HR shortlisting. Frontend unit tests run with `npm test`.
+- Frontend: `npm test` runs 32 tests that click through the main page and job board, the careers site, the application and interview, company sign-up, candidate review and the Arabic interface.
+- Backend: 84 API checks (accounts, roles, signed scores, data separation between companies, rate limits) run against PostgreSQL and SQLite, plus a full end-to-end run of the production build against the real server.
 
 ## Author
 

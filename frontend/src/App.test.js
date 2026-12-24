@@ -1,24 +1,907 @@
-import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import App, { isValidHrLogin } from './App';
+import fs from "fs";
+import path from "path";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import App, { parseRoute } from "./App";
+import { buildApplicationRecord } from "./pages/ApplyPage";
+import { messageTemplate } from "./pages/hr/CandidateDrawer";
+import { rankApplications } from "./pages/hr/useRanking";
+import { mergeSeedRecords } from "./lib/core";
+import { parseJobText, timeAgo } from "./lib/jobs";
+import { toCsv } from "./lib/csv";
+import { resetTrailForTests } from "./lib/router";
+import AR from "./lib/i18n-ar";
+import { RETIRED_SEED_APP_IDS, SEEDED_APPLICATIONS, SEEDED_JOBS } from "./seedData";
+import { pickBrowserVoice } from "./hooks/useInterview";
+
+// ---------- fake interview server over WebSocket ----------
+class FakeWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  static instances = [];
+  static behavior = "ok"; // ok | fail-connect | error-first | repeat
+  static natural = false;
+
+  constructor(url) {
+    this.url = url;
+    this.readyState = FakeWebSocket.CONNECTING;
+    this.sent = [];
+    this.listeners = {};
+    this.asked = 0;
+    this.questions = [];
+    FakeWebSocket.instances.push(this);
+    setTimeout(() => {
+      if (FakeWebSocket.behavior === "fail-connect") {
+        this.readyState = FakeWebSocket.CLOSED;
+        this.onerror?.({});
+        this.onclose?.({});
+        return;
+      }
+      this.readyState = FakeWebSocket.OPEN;
+      this.onopen?.({});
+      (this.listeners.open || []).forEach((fn) => fn({}));
+    }, 0);
+  }
+
+  addEventListener(type, fn) {
+    (this.listeners[type] = this.listeners[type] || []).push(fn);
+  }
+
+  emit(obj) {
+    setTimeout(() => this.onmessage?.({ data: JSON.stringify(obj) }), 0);
+  }
+
+  ask(q, withFeedback) {
+    this.questions.push(q);
+    if (withFeedback) this.emit({ type: "feedback", feedback: "Good answer with a specific example.", next_question: q });
+    else this.emit({ type: "question", data: q });
+    if (this.natural) this.emit({ type: "question_audio", data: { question: q, audio: "data:audio/mpeg;base64,SUQz" } });
+  }
+
+  send(raw) {
+    const msg = JSON.parse(raw);
+    this.sent.push(msg);
+    if (msg.type === "start_interview") {
+      this.limit = msg.data.questionCount || 4;
+      this.natural = FakeWebSocket.natural && msg.data.voice !== false;
+      if (FakeWebSocket.behavior === "error-first" && !this.erroredOnce) {
+        this.erroredOnce = true;
+        this.emit({ type: "error", data: "AI response timed out for first question. Please try again." });
+        return;
+      }
+      this.emit({ type: "voice_info", data: { natural: this.natural } });
+      this.asked = 1;
+      this.answers = [];
+      this.ask("Question 1: tell me about an API you built.");
+    } else if (msg.type === "text_answer") {
+      this.answers.push(msg.data.answer);
+      if (this.asked < this.limit) {
+        this.asked += 1;
+        const next = FakeWebSocket.behavior === "repeat" ? "Question 2: same wording every time." : `Question ${this.asked}: describe a hard bug you fixed.`;
+        this.ask(next, true);
+      } else {
+        this.emit({ type: "feedback", feedback: "Good answer with a specific example.", next_question: null });
+        this.emit({ type: "summary", data: "## Overall performance\nSolid answers.\n- Clear examples" });
+        const answers = this.questions.map((q, i) => ({ question: q, answer: this.answers[i], feedback: "Good", score: i === 0 ? 90 : 60, reason: "Specific example." }));
+        this.emit({ type: "result", data: { answers, score: Math.round(answers.reduce((s, a) => s + a.score, 0) / answers.length), summary: "## Overall performance\nSolid answers.", token: "INTERVIEW.TOKEN" } });
+        this.emit({ type: "interview_complete" });
+      }
+    } else if (msg.type === "transcribe_audio") {
+      this.emit({ type: "transcription", data: "I built an orders API with FastAPI." });
+    } else if (msg.type === "audio_blob") {
+      throw new Error("audio_blob should no longer be sent");
+    }
+  }
+
+  close() {
+    this.readyState = FakeWebSocket.CLOSED;
+  }
+}
+
+// ---------- fetch mock (a small fake server) ----------
+const ATS = {
+  match_score: 80,
+  summary: "Strong backend fit.",
+  strengths: ["Python and FastAPI", "REST APIs"],
+  weaknesses: ["No Kubernetes"],
+  requirements: [
+    { requirement: "Python", met: "yes", evidence: "5 years of Python at Acme" },
+    { requirement: "Kubernetes", met: "no", evidence: "" },
+  ],
+  keywords_matched: ["python", "fastapi"],
+  keywords_missing: ["kubernetes"],
+  qualification_assessment: "Generally qualified for the role.",
+};
+
+function jsonResponse(body, status = 200) {
+  return {
+    ok: status < 400,
+    status,
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+    blob: async () => new Blob(["docx"]),
+    headers: { get: () => null },
+  };
+}
+function fileResponse(name) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({}),
+    text: async () => "",
+    blob: async () => new Blob(["PK docx bytes"]),
+    headers: { get: (h) => (h.toLowerCase() === "content-disposition" ? `attachment; filename="${name}"` : null) },
+  };
+}
+
+const COMPANY = { id: "co_1", name: "Nile Tech", slug: "nile-tech", about: "", website: "", defaultLanguage: "en-US", email: "hr@nile.example" };
+const SERVER_JOB = { id: "job_1", title: "Backend Engineer", requirements: "Location: Cairo\n\nRequirements:\n- Python\n- SQL databases and APIs", questionCount: 2, weightResume: 0.6, weightInterview: 0.4, status: "open", createdAt: "2026-12-20T10:00:00Z" };
+const SERVER_APP = {
+  id: "app_1", publicCode: "abcDEF123456", jobId: "job_1", jobTitle: "Backend Engineer", candidateName: "Mona Hassan", candidateEmail: "mona@example.com",
+  candidatePhone: "+20 100 123 4567", language: "ar-SA", resumeScore: 80, interviewScore: 70, finalScore: 76, ats: ATS, resumeExtracted: "Mona Hassan CV",
+  interviews: [{ question: "Q one?", answer: "I built APIs", feedback: "Good", score: 70, reason: "Concrete example given." }],
+  interviewSummary: "Good.", status: "new", notes: "", createdAt: "2026-12-22T10:00:00Z", completedAt: "2026-12-22T10:00:00Z",
+};
+
+let fetchCalls;
+let server;
+function installFetch() {
+  fetchCalls = [];
+  server = { uploadMode: "ok", workspaceStatus: 200, jobs: [SERVER_JOB], applications: [SERVER_APP], company: COMPANY };
+  global.fetch = jest.fn(async (url, opts = {}) => {
+    fetchCalls.push({ url, opts });
+    const method = (opts.method || "GET").toUpperCase();
+    const body = opts.body && typeof opts.body === "string" ? JSON.parse(opts.body) : null;
+    const u = String(url).replace(/^https?:\/\/[^/]+/, "");
+    if (u === "/health") return jsonResponse({ status: "ok" });
+    if (u === "/upload_resume") {
+      if (server.uploadMode === "503") return jsonResponse({ detail: "AI not configured" }, 503);
+      if (server.uploadMode === "network") throw new TypeError("Failed to fetch");
+      return jsonResponse({ evaluation: ATS, extracted_resume_text: "Jane Tester. Python, FastAPI, PostgreSQL.", resume_token: "RESUME.TOKEN" });
+    }
+    if (u === "/generate_summary_document") return fileResponse("Mona_report.docx");
+    if (u === "/generate_ranking_report") return fileResponse("ranking.docx");
+    if (u === "/api/auth/signup") {
+      if (body.email === "taken@example.com") return jsonResponse({ detail: "An account with this email already exists. Try signing in." }, 409);
+      server.jobs = [];
+      server.applications = [];
+      return jsonResponse({ token: "TOKEN", company: { ...COMPANY, name: body.company_name } });
+    }
+    if (u === "/api/auth/login") {
+      if (body.password !== "goodpassword") return jsonResponse({ detail: "That email and password don't match an account." }, 401);
+      return jsonResponse({ token: "TOKEN", company: COMPANY });
+    }
+    if (u === "/api/workspace") {
+      if (server.workspaceStatus !== 200) return jsonResponse({ detail: "Please sign in again." }, server.workspaceStatus);
+      return jsonResponse({ company: server.company, jobs: server.jobs, applications: server.applications, sourced: [] });
+    }
+    if (u === "/api/jobs" && method === "POST") {
+      const job = { id: `job_${server.jobs.length + 2}`, ...body, weightInterview: 1 - body.weightResume, status: "open", createdAt: new Date().toISOString() };
+      server.jobs = [job, ...server.jobs];
+      return jsonResponse({ job });
+    }
+    let m = u.match(/^\/api\/jobs\/([^/]+)$/);
+    if (m && method === "PATCH") {
+      server.jobs = server.jobs.map((j) => (j.id === m[1] ? { ...j, ...body } : j));
+      return jsonResponse({ job: server.jobs.find((j) => j.id === m[1]) });
+    }
+    m = u.match(/^\/api\/applications\/([^/]+)$/);
+    if (m && method === "PATCH") {
+      server.applications = server.applications.map((a) => (a.id === m[1] ? { ...a, ...body } : a));
+      return jsonResponse({ application: server.applications.find((a) => a.id === m[1]) });
+    }
+    if (u === "/api/me" && method === "PATCH") {
+      server.company = { ...server.company, ...body };
+      return jsonResponse({ company: server.company });
+    }
+    if (u === "/api/public/jobs") {
+      if (server.boardMode === "down") throw new TypeError("Failed to fetch");
+      return jsonResponse({ jobs: [{ ...SERVER_JOB, company: { name: "Nile Tech", slug: "nile-tech" } }] });
+    }
+    if (u === "/api/public/companies/nile-tech") return jsonResponse({ company: { ...COMPANY, about: "We build software in Cairo." }, jobs: [SERVER_JOB] });
+    if (u.startsWith("/api/public/companies/") && method === "GET") return jsonResponse({ detail: "This careers page doesn't exist." }, 404);
+    if (u === "/api/public/companies/nile-tech/jobs/job_1/applications") {
+      if (body.email === "dup@example.com") return jsonResponse({ detail: "You've already applied for this role with this email address." }, 409);
+      return jsonResponse({ publicCode: "XyZ987654321", finalScore: 78 });
+    }
+    if (u === "/api/public/applications/XyZ987654321") return jsonResponse({ status: "in_progress", jobTitle: "Backend Engineer", companyName: "Nile Tech", companySlug: "nile-tech", submittedAt: "2026-12-23T10:00:00Z" });
+    if (u.startsWith("/api/public/applications/")) return jsonResponse({ detail: "We couldn't find an application with this reference." }, 404);
+    return jsonResponse({ detail: "Not Found" }, 404);
+  });
+}
+
+function callsTo(pathPart, method) {
+  return fetchCalls.filter((c) => String(c.url).includes(pathPart) && (!method || (c.opts.method || "GET").toUpperCase() === method));
+}
+function bodyOf(call) {
+  return JSON.parse(call.opts.body);
+}
 
 beforeEach(() => {
+  resetTrailForTests();
   localStorage.clear();
+  sessionStorage.clear();
+  window.location.hash = "";
+  document.documentElement.dir = "ltr";
+  FakeWebSocket.instances = [];
+  FakeWebSocket.behavior = "ok";
+  FakeWebSocket.natural = false;
+  global.WebSocket = FakeWebSocket;
+  installFetch();
+  window.scrollTo = jest.fn();
+  window.confirm = jest.fn(() => true);
+  window.URL.createObjectURL = jest.fn(() => "blob:report");
+  window.URL.revokeObjectURL = jest.fn();
+  HTMLAnchorElement.prototype.click = jest.fn();
+  window.HTMLMediaElement.prototype.play = jest.fn(function play() { return Promise.resolve(); });
+  window.HTMLMediaElement.prototype.pause = jest.fn();
+  Object.assign(navigator, { clipboard: { writeText: jest.fn(async () => {}) } });
 });
 
-test('accepts the demo HR credentials', async () => {
-  render(<App />);
+async function go(hash) {
+  await act(async () => {
+    window.location.hash = hash;
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+}
 
-  userEvent.click(screen.getByRole('button', { name: /hr login/i }));
-  userEvent.type(screen.getByLabelText(/username/i), 'hr');
-  userEvent.type(screen.getByLabelText(/password/i), '123456');
-  userEvent.click(screen.getByRole('button', { name: /^continue$/i }));
+async function fillDetails({ name = "Jane Tester", email = "jane@example.com", consent = true } = {}) {
+  fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: name } });
+  fireEvent.change(screen.getByLabelText(/^email/i), { target: { value: email } });
+  if (consent) fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
+}
 
-  expect(await screen.findByText(/HR login successful/i)).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: /create job/i })).toBeInTheDocument();
+async function uploadCv() {
+  const file = new File(["Jane Tester CV with Python"], "jane.txt", { type: "text/plain" });
+  fireEvent.change(screen.getByTestId("resume-input"), { target: { files: [file] } });
+  fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
+  await screen.findByRole("heading", { name: /before you start the interview/i });
+}
+
+async function answerAll(n) {
+  for (let i = 0; i < n; i += 1) {
+    const box = await screen.findByLabelText(/your answer/i);
+    await waitFor(() => expect(screen.getByText(new RegExp(`question ${i + 1} of`, "i"))).toBeInTheDocument());
+    fireEvent.change(box, { target: { value: `In my last job I built a FastAPI orders service with PostgreSQL, answer ${i + 1}.` } });
+    fireEvent.click(screen.getByRole("button", { name: /send (final )?answer/i }));
+  }
+}
+
+// ======================================================================
+describe("helpers", () => {
+  test("routes are parsed from the address, and old links still work", () => {
+    expect(parseRoute("")).toEqual({ name: "home" });
+    expect(parseRoute("#/c/Nile-Tech")).toEqual({ name: "careers", slug: "nile-tech" });
+    expect(parseRoute("#/c/acme/jobs/j1")).toEqual({ name: "job", slug: "acme", jobId: "j1" });
+    expect(parseRoute("#/c/acme/jobs/j1/apply")).toEqual({ name: "apply", slug: "acme", jobId: "j1" });
+    expect(parseRoute("#/jobs/abc")).toEqual({ name: "job", slug: "demo", jobId: "abc" });
+    expect(parseRoute("#/jobs/abc/apply")).toEqual({ name: "apply", slug: "demo", jobId: "abc" });
+    expect(parseRoute("#/jobs")).toEqual({ name: "board" });
+    expect(parseRoute("#/jobs?q=nurse")).toEqual({ name: "board" });
+    expect(parseRoute("#/careers")).toEqual({ name: "careers", slug: "demo" });
+    expect(parseRoute("#/status/abc123")).toEqual({ name: "status", code: "abc123" });
+    expect(parseRoute("#/hr/login")).toEqual({ name: "login" });
+    expect(parseRoute("#/hr/welcome")).toEqual({ name: "welcome" });
+    expect(parseRoute("#/hr/candidates/j1")).toEqual({ name: "hr", section: "candidates", jobId: "j1" });
+    expect(parseRoute("#/nope")).toEqual({ name: "not-found" });
+  });
+
+  test("job text is split into sections, in English and Arabic", () => {
+    const info = parseJobText(SEEDED_JOBS[0].requirements);
+    expect(info.location).toBe("Riyadh, Saudi Arabia");
+    expect(info.sections.map((s) => s.title)).toEqual(["Job Summary", "Responsibilities", "Requirements", "Preferred"]);
+    const ar = parseJobText("الموقع: الرياض\n\nنبذة عن الوظيفة:\nنبحث عن مطور.\n\nالمتطلبات:\n- خبرة سنتين\n- Python");
+    expect(ar.location).toBe("الرياض");
+    expect(ar.sections.map((s) => s.title)).toEqual(["نبذة عن الوظيفة", "المتطلبات"]);
+    expect(ar.summary).toBe("نبحث عن مطور.");
+  });
+
+  test("sample roles show as posted days ago, not 'just now'", () => {
+    for (const j of SEEDED_JOBS) {
+      expect(timeAgo(j.createdAt)).not.toMatch(/just now|minute|hour/);
+      expect(Date.now() - new Date(j.createdAt).getTime()).toBeGreaterThan(2 * 86400000);
+    }
+  });
+
+  test("sample data: many roles and applicants, made up, generated the same way every time", () => {
+    expect(SEEDED_JOBS.length).toBeGreaterThanOrEqual(15);
+    expect(SEEDED_APPLICATIONS.length).toBeGreaterThanOrEqual(100);
+    expect(SEEDED_JOBS.some((j) => /[\u0600-\u06ff]/.test(j.title))).toBe(true);
+    expect(SEEDED_JOBS.some((j) => j.status === "closed")).toBe(true);
+    expect(new Set(SEEDED_APPLICATIONS.map((a) => a.id)).size).toBe(SEEDED_APPLICATIONS.length);
+    expect(new Set(SEEDED_APPLICATIONS.map((a) => a.candidateEmail)).size).toBe(SEEDED_APPLICATIONS.length);
+    for (const s of ["new", "shortlisted", "rejected", "hired"]) expect(SEEDED_APPLICATIONS.some((a) => a.status === s)).toBe(true);
+    const finals = SEEDED_APPLICATIONS.map((a) => a.finalScore);
+    expect(Math.min(...finals)).toBeLessThan(40);
+    expect(Math.max(...finals)).toBeGreaterThan(85);
+    expect(SEEDED_APPLICATIONS.some((a) => /yaseen|yassin|test/i.test(`${a.candidateName} ${a.candidateEmail}`))).toBe(false);
+    const jobsById = Object.fromEntries(SEEDED_JOBS.map((j) => [j.id, j]));
+    for (const a of SEEDED_APPLICATIONS) {
+      expect(jobsById[a.jobId]).toBeTruthy();
+      expect(Date.parse(a.createdAt)).toBeGreaterThanOrEqual(Date.parse(jobsById[a.jobId].createdAt));
+      expect(a.interviewScore).toBe(Math.round(a.interviews.reduce((n, q) => n + q.score, 0) / a.interviews.length));
+    }
+  });
+
+  test("sample evidence reads like a real resume line for each kind of skill", () => {
+    const lines = SEEDED_APPLICATIONS.flatMap((a) => a.ats.requirements.map((q) => q.evidence).concat(a.ats.strengths, a.ats.weaknesses)).filter(Boolean);
+    expect(lines.some((l) => /years using|in a university project|undefined|\{/.test(l))).toBe(false);
+    expect(lines.some((l) => /autoCAD|python|figma|\bpMP/.test(l))).toBe(false);
+    expect(lines).toEqual(expect.arrayContaining([expect.stringMatching(/praises their patience|Patience/)]));
+    const nurse = SEEDED_APPLICATIONS.filter((a) => a.jobId === "demo_nurse_ar");
+    expect(nurse.every((a) => /مستشفى|الواحة/.test(a.ats.summary))).toBe(true);
+  });
+
+  test("the score number is centred inside its ring", () => {
+    const css = fs.readFileSync(path.join(__dirname, "App.css"), "utf8");
+    const rule = css.match(/\.score-ring span \{([^}]*)\}/)[1];
+    for (const part of ["position: absolute", "inset: 0", "display: flex", "align-items: center", "justify-content: center"]) expect(rule).toContain(part);
+    expect(css).not.toMatch(/\.score-ring \{[^}]*inline-grid/);
+  });
+
+  test("sample data: example emails only, explained scores, old records dropped", () => {
+    for (const a of SEEDED_APPLICATIONS) {
+      expect(a.candidateEmail).toMatch(/@example\.com$/);
+      expect(a.ats.requirements.length).toBeGreaterThan(0);
+      expect(a.interviews.every((q) => Number.isFinite(q.score) && q.reason)).toBe(true);
+    }
+    const stale = [{ id: RETIRED_SEED_APP_IDS[0], candidateName: "old" }, { id: "app_user_1", candidateName: "Mine" }];
+    const merged = mergeSeedRecords(stale, SEEDED_APPLICATIONS, RETIRED_SEED_APP_IDS);
+    expect(merged.find((a) => a.id === RETIRED_SEED_APP_IDS[0])).toBeUndefined();
+    expect(merged.find((a) => a.id === "app_user_1")).toBeTruthy();
+  });
+
+  test("scores use the AI's score for each answer when it is there", () => {
+    const job = { ...SEEDED_JOBS[0], weightResume: 0.6 };
+    const result = { score: 70, answers: [{ question: "q", answer: "a", score: 70, reason: "r" }], summary: "s" };
+    const rec = buildApplicationRecord({ job, candidate: { fullName: " Jane ", email: "Jane@Example.com ", phone: "+20 1", language: "ar-SA" }, ats: ATS, resumeText: "cv", interviews: [], summary: "", startedAt: "", result });
+    expect(rec.candidateEmail).toBe("jane@example.com");
+    expect(rec.candidatePhone).toBe("+20 1");
+    expect(rec.interviewScore).toBe(70);
+    expect(rec.finalScore).toBe(Math.round(80 * 0.6 + 70 * 0.4));
+    expect(rec.interviews[0].reason).toBe("r");
+    const ranked = rankApplications([{ ...rec, jobId: job.id }], job);
+    expect(ranked[0].computedInterviewScore).toBe(70);
+    expect(ranked[0].computedFinalScore).toBe(76);
+  });
+
+  test("spreadsheet export escapes formulas, commas and quotes", () => {
+    expect(toCsv([["=1+1", "a,b", 'say "hi"', "مرحبا"]])).toBe("'=1+1,\"a,b\",\"say \"\"hi\"\"\",مرحبا");
+  });
+
+  test("messages to candidates are written in the language they interviewed in", () => {
+    const job = { title: "Backend Engineer" };
+    const ar = messageTemplate("rejected", { candidateName: "Mona Hassan", language: "ar-SA" }, job, "Nile Tech");
+    expect(ar.body).toMatch(/مرحباً Mona/);
+    const en = messageTemplate("shortlisted", { candidateName: "Jane Doe", language: "en-US" }, job, "Nile Tech");
+    expect(en.subject).toBe("Your application for Backend Engineer at Nile Tech");
+    expect(en.body).toMatch(/next stage/);
+  });
+
+  test("the browser voice picker prefers natural voices in the right language", () => {
+    const voices = [
+      { name: "eSpeak Arabic", lang: "ar", localService: true },
+      { name: "Microsoft Hamed Online (Natural) - Arabic (Saudi Arabia)", lang: "ar-SA", localService: false },
+      { name: "Google US English", lang: "en-US", localService: false },
+      { name: "Microsoft David", lang: "en-US", localService: true },
+    ];
+    expect(pickBrowserVoice("ar-SA", voices).name).toMatch(/Hamed/);
+    expect(pickBrowserVoice("en-US", voices).name).toBe("Google US English");
+    expect(pickBrowserVoice("tr-TR", voices)).toBeNull();
+  });
+
+  test("every interface text has an Arabic translation", () => {
+    const root = path.join(__dirname);
+    const files = [];
+    const walk = (d) => fs.readdirSync(d).forEach((f) => {
+      const p = path.join(d, f);
+      if (fs.statSync(p).isDirectory()) walk(p);
+      else if (/\.js$/.test(f) && !/test|i18n-ar/.test(f)) files.push(p);
+    });
+    walk(root);
+    const missing = [];
+    const re = /\bt\(\s*"((?:[^"\\]|\\.)*)"/g;
+    for (const f of files) {
+      const src = fs.readFileSync(f, "utf8");
+      let m;
+      while ((m = re.exec(src))) {
+        const key = JSON.parse(`"${m[1]}"`);
+        if (!Object.prototype.hasOwnProperty.call(AR, key)) missing.push(`${path.basename(f)}: ${key}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
 });
 
-test('validates HR login with trimmed input and case-insensitive username', () => {
-  expect(isValidHrLogin(' HR ', ' 123456 ')).toBe(true);
-  expect(isValidHrLogin('candidate', '123456')).toBe(false);
+// ======================================================================
+describe("home page and language", () => {
+  test("switching to Arabic flips the page right to left and is remembered", async () => {
+    const { unmount } = render(<App />);
+    expect(screen.getByRole("heading", { level: 1, name: /jobs and hiring/i })).toBeInTheDocument();
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
+    fireEvent.click(screen.getByRole("button", { name: /التبديل إلى العربية/ }));
+    expect(document.documentElement.dir).toBe("rtl");
+    expect(document.documentElement.lang).toBe("ar");
+    expect(screen.getByRole("heading", { level: 1, name: "وظائف وتوظيف، بالعربية والإنجليزية" })).toBeInTheDocument();
+    unmount();
+    render(<App />);
+    expect(screen.getByRole("heading", { level: 1, name: /وظائف وتوظيف/ })).toBeInTheDocument();
+    await screen.findByRole("link", { name: /عرض كل الوظائف/ });
+    fireEvent.click(screen.getByRole("button", { name: /switch to english/i }));
+    expect(document.documentElement.dir).toBe("ltr");
+  });
+});
+
+describe("main page and job board for job seekers", () => {
+  test("the main page has a path for job seekers and one for companies, with the latest roles", async () => {
+    render(<App />);
+    expect(screen.getByRole("heading", { name: /looking for a job/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /^hiring\?/i })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /post a job/i })[0]).toHaveAttribute("href", "#/signup");
+    expect(screen.getAllByRole("link", { name: /find a job/i })[0]).toHaveAttribute("href", "#/jobs");
+    // a real company's role comes first, then sample roles, marked as samples
+    const latest = await screen.findByRole("link", { name: /backend engineer/i });
+    expect(latest).toHaveAttribute("href", "#/c/nile-tech/jobs/job_1");
+    expect(screen.getAllByText("Sample").length).toBeGreaterThan(0);
+    expect(screen.getByRole("link", { name: /see all \d+ roles/i })).toHaveAttribute("href", "#/jobs");
+    // searching from the main page opens the board with the search filled in
+    fireEvent.change(screen.getByPlaceholderText(/job title, skill or company/i), { target: { value: "nurse" } });
+    await act(async () => { fireEvent.submit(screen.getByPlaceholderText(/job title, skill or company/i).closest("form")); });
+    expect(window.location.hash).toBe("#/jobs?q=nurse");
+  });
+
+  test("the job board lists every company's open roles, with search and filters", async () => {
+    window.location.hash = "#/jobs";
+    render(<App />);
+    expect(screen.getByRole("heading", { level: 1, name: /find your next job/i })).toBeInTheDocument();
+    await screen.findByRole("link", { name: /backend engineer/i });
+    const openSamples = SEEDED_JOBS.filter((j) => j.status !== "closed");
+    expect(screen.getByText(`${openSamples.length + 1} open`)).toBeInTheDocument();
+    // closed roles never show
+    const closed = SEEDED_JOBS.find((j) => j.status === "closed");
+    expect(screen.queryByRole("heading", { name: closed.title })).not.toBeInTheDocument();
+    // company filter
+    fireEvent.change(screen.getByLabelText(/filter by company/i), { target: { value: "Nile Tech" } });
+    expect(screen.getByText("1 open")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/filter by company/i), { target: { value: "all" } });
+    // language filter
+    fireEvent.change(screen.getByLabelText(/filter by language/i), { target: { value: "ar" } });
+    const arabic = openSamples.filter((j) => /[\u0600-\u06ff]/.test(j.title));
+    expect(screen.getByText(`${arabic.length} open`)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/filter by language/i), { target: { value: "all" } });
+    // search covers title, skills and company
+    fireEvent.change(screen.getByLabelText(/search jobs/i), { target: { value: "pcb" } });
+    expect(screen.getByText("1 open")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /electronics engineer/i })).toHaveAttribute("href", "#/c/demo/jobs/seed_electronics_engineer");
+    fireEvent.change(screen.getByLabelText(/search jobs/i), { target: { value: "zzzz" } });
+    expect(screen.getByText(/no roles match your search/i)).toBeInTheDocument();
+  });
+
+  test("the board opens with a search from the link, and sample roles still show when the server is down", async () => {
+    server.boardMode = "down";
+    window.location.hash = "#/jobs?q=flutter";
+    render(<App />);
+    expect(await screen.findByText(/couldn't be loaded just now/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/search jobs/i)).toHaveValue("flutter");
+    expect(screen.getByText("1 open")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /mobile developer/i })).toBeInTheDocument();
+  });
+
+  test("Recrify at the top left goes back to the main page", async () => {
+    window.location.hash = "#/jobs";
+    render(<App />);
+    expect(screen.getAllByRole("link", { name: /recrify home/i })[0]).toHaveAttribute("href", "#/");
+    // the sample company's name is part of Recrify, so it goes home too
+    await go("#/c/demo");
+    expect(screen.getByRole("link", { name: /recrify demo company/i })).toHaveAttribute("href", "#/");
+    // a real company's name stays on its own careers page
+    await go("#/c/nile-tech");
+    expect(await screen.findByRole("link", { name: /nile tech careers/i })).toHaveAttribute("href", "#/c/nile-tech");
+    // inside the hiring workspace and on sign-in pages too
+    await go("#/login");
+    expect(screen.getByRole("link", { name: /recrify home/i })).toHaveAttribute("href", "#/");
+    fireEvent.click(screen.getByRole("button", { name: /explore the demo workspace/i }));
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    expect(screen.getByRole("link", { name: /recrify home/i })).toHaveAttribute("href", "#/");
+    // back on the main page, a signed-in recruiter sees a way back to the workspace
+    await go("#/");
+    expect(screen.getByRole("link", { name: /open workspace/i })).toHaveAttribute("href", "#/hr");
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
+  });
+});
+
+describe("back button on inner pages", () => {
+  const topBack = () => screen.getAllByRole("button", { name: /^back$/i })[0];
+
+  test("a page opened from a shared link goes back to its parent page", async () => {
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh";
+    render(<App />);
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/c/demo");
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/jobs");
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/");
+    expect(screen.queryByRole("button", { name: /^back$/i })).not.toBeInTheDocument();
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
+  });
+
+  test("after moving between pages, Back returns to the page the person came from", async () => {
+    const back = jest.spyOn(window.history, "back").mockImplementation(() => {});
+    window.location.hash = "#/jobs";
+    render(<App />);
+    await go("#/c/demo/jobs/demo_devops");
+    fireEvent.click(topBack());
+    expect(back).toHaveBeenCalledTimes(1);
+    back.mockRestore();
+    await act(async () => {});
+  });
+
+  test("sign-in, status and recruiter pages have Back too, and it points the right way in Arabic", async () => {
+    window.location.hash = "#/login";
+    render(<App />);
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/");
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
+    resetTrailForTests();
+    await go("#/status/abc");
+    expect(topBack()).toBeInTheDocument();
+    resetTrailForTests();
+    await go("#/login");
+    fireEvent.click(screen.getByRole("button", { name: /explore the demo workspace/i }));
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    expect(screen.queryByRole("button", { name: /^back$/i })).not.toBeInTheDocument();
+    resetTrailForTests();
+    await go("#/hr/candidates/seed_backend_developer_riyadh");
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/hr");
+    resetTrailForTests();
+    await go("#/hr/jobs/new");
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/hr/jobs");
+    fireEvent.click(screen.getByRole("button", { name: /التبديل إلى العربية/ }));
+    const arBack = await screen.findByRole("button", { name: "رجوع" });
+    expect(document.documentElement.dir).toBe("rtl");
+    expect(arBack.querySelector("svg")).toHaveClass("flip-rtl");
+  });
+
+  test("in the application, Back steps back, and asks before leaving a running interview", async () => {
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    expect(screen.getByRole("heading", { name: /upload your resume/i })).toBeInTheDocument();
+    fireEvent.click(topBack());
+    expect(screen.getByLabelText(/full name/i)).toHaveValue("Jane Tester");
+    fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await screen.findByText(/question 1: tell me about an api/i);
+    window.confirm = jest.fn(() => false);
+    fireEvent.click(topBack());
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/leave the interview/i));
+    expect(screen.getByText(/question 1: tell me about an api/i)).toBeInTheDocument();
+    window.confirm = jest.fn(() => true);
+    await act(async () => { fireEvent.click(topBack()); });
+    expect(window.location.hash).toBe("#/c/demo/jobs/seed_backend_developer_riyadh");
+  });
+});
+
+// ======================================================================
+describe("sample company careers site (no account)", () => {
+  test("lists roles, searches, and old links still open roles", async () => {
+    window.location.hash = "#/c/demo";
+    render(<App />);
+    for (const j of SEEDED_JOBS) {
+      if (j.status === "closed") expect(screen.queryByRole("heading", { name: j.title })).not.toBeInTheDocument();
+      else expect(screen.getByRole("heading", { name: j.title })).toBeInTheDocument();
+    }
+    expect(screen.queryByText(/just now/)).not.toBeInTheDocument();
+    expect(screen.getByText(/this is a sample careers page/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/search jobs/i), { target: { value: "pcb" } });
+    expect(screen.getByText(/^1 open$/)).toBeInTheDocument();
+    await go("#/jobs/seed_backend_developer_riyadh");
+    expect(screen.getByRole("heading", { level: 1, name: "Backend Developer" })).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /apply now/i })[0]).toHaveAttribute("href", "#/c/demo/jobs/seed_backend_developer_riyadh/apply");
+  });
+
+  test("full application: consent, resume, type-or-speak interview, reference and status", async () => {
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    // consent is required
+    fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: "Jane Tester" } });
+    fireEvent.change(screen.getByLabelText(/^email/i), { target: { value: "jane@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
+    expect(screen.getByText(/please agree so we can process/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
+    await uploadCv();
+    // no up-front choice between typing and speaking
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await screen.findByText(/question 1: tell me about an api/i);
+    // both ways to answer on the question
+    expect(screen.getByLabelText(/your answer/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /speak your answer/i })).toBeInTheDocument();
+    await answerAll(4);
+    await screen.findByRole("heading", { name: /application submitted/i });
+    const ref = screen.getByText(/^demo[a-z0-9]+$/);
+    // the demo workspace now has the application with the AI's per-answer scores
+    const saved = JSON.parse(localStorage.getItem("ai_hiring_applications_v2"));
+    const mine = saved.find((a) => a.candidateEmail === "jane@example.com");
+    expect(mine.interviews.map((q) => q.score)).toEqual([90, 60, 60, 60]);
+    expect(mine.interviewScore).toBe(68);
+    expect(mine.status).toBe("new");
+    // status page
+    await go(`#/status/${ref.textContent}`);
+    expect(await screen.findByText(/^received$/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Backend Developer" })).toBeInTheDocument();
+  });
+
+  test("speaking an answer fills the text box and does not move the interview on", async () => {
+    const tracks = [{ stop: jest.fn() }];
+    navigator.mediaDevices = { getUserMedia: jest.fn(async () => ({ getTracks: () => tracks })) };
+    global.MediaRecorder = class {
+      constructor() { this.state = "inactive"; }
+      static isTypeSupported() { return true; }
+      start() { this.state = "recording"; }
+      stop() {
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(["audio"], { type: "audio/webm" }) });
+        this.onstop?.();
+      }
+    };
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await screen.findByText(/question 1: tell me about an api/i);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /speak your answer/i })); });
+    await act(async () => { fireEvent.click(await screen.findByRole("button", { name: /^stop$/i })); });
+    await waitFor(() => expect(screen.getByLabelText(/your answer/i).value).toBe("I built an orders API with FastAPI."));
+    const ws = FakeWebSocket.instances[0];
+    expect(ws.sent.map((m) => m.type)).toEqual(["start_interview", "transcribe_audio"]);
+    expect(screen.getByText(/question 1 of 4/i)).toBeInTheDocument();
+    // typing more after speaking works too
+    fireEvent.change(screen.getByLabelText(/your answer/i), { target: { value: "I built an orders API with FastAPI and tested it." } });
+    fireEvent.click(screen.getByRole("button", { name: /send answer/i }));
+    await screen.findByText(/question 2 of 4/i);
+    delete global.MediaRecorder;
+  });
+
+  test("questions are read with the natural voice when the server sends one", async () => {
+    FakeWebSocket.natural = true;
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await screen.findByText(/question 1: tell me about an api/i);
+    await waitFor(() => {
+      const played = window.HTMLMediaElement.prototype.play.mock.instances.map((a) => a.src);
+      expect(played).toContain("data:audio/mpeg;base64,SUQz");
+    });
+    expect(FakeWebSocket.instances[0].sent[0].data.voice).toBe(true);
+    // the voice can be switched off from the interview screen
+    fireEvent.click(screen.getByRole("button", { name: /voice on/i }));
+    expect(screen.getByRole("button", { name: /voice off/i })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("upload problems are explained and can be retried", async () => {
+    server.uploadMode = "503";
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    fireEvent.change(screen.getByTestId("resume-input"), { target: { files: [new File(["x"], "cv.exe")] } });
+    expect(screen.getByText(/choose a pdf, word/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("resume-input"), { target: { files: [new File(["cv"], "cv.pdf")] } });
+    fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
+    expect(await screen.findByText(/temporarily unavailable/i)).toBeInTheDocument();
+    server.uploadMode = "ok";
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await screen.findByRole("heading", { name: /before you start the interview/i });
+  });
+
+  test("the interview recovers when the first question fails", async () => {
+    FakeWebSocket.behavior = "error-first";
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    expect(await screen.findByText(/taking longer than usual/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /try again/i }));
+    await screen.findByText(/question 1: tell me about an api/i);
+  });
+
+  test("a repeated question from the AI does not stall the interview", async () => {
+    FakeWebSocket.behavior = "repeat";
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await answerAll(4);
+    await screen.findByRole("heading", { name: /application submitted/i });
+  });
+});
+
+// ======================================================================
+describe("a real company's careers page", () => {
+  test("loads from the server and sends the application with the signed results", async () => {
+    window.location.hash = "#/c/nile-tech";
+    render(<App />);
+    expect(await screen.findByText("We build software in Cairo.")).toBeInTheDocument();
+    expect(screen.getByText(/nile tech is hiring/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /backend engineer/i })).toHaveAttribute("href", "#/c/nile-tech/jobs/job_1");
+    await go("#/c/nile-tech/jobs/job_1/apply");
+    await screen.findByLabelText(/full name/i);
+    await fillDetails({ name: "Omar Ali", email: "omar@example.com" });
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await answerAll(2);
+    await screen.findByRole("heading", { name: /application submitted/i });
+    expect(screen.getByText("XyZ987654321")).toBeInTheDocument();
+    const sent = bodyOf(callsTo("/api/public/companies/nile-tech/jobs/job_1/applications", "POST")[0]);
+    expect(sent).toMatchObject({ name: "Omar Ali", email: "omar@example.com", consent: true, resumeToken: "RESUME.TOKEN", interviewToken: "INTERVIEW.TOKEN" });
+    await go("#/status/XyZ987654321");
+    expect(await screen.findByText(/in review with the team/i)).toBeInTheDocument();
+  });
+
+  test("a second application from the same email is explained", async () => {
+    window.location.hash = "#/c/nile-tech/jobs/job_1/apply";
+    render(<App />);
+    await screen.findByLabelText(/full name/i);
+    await fillDetails({ email: "dup@example.com" });
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await answerAll(2);
+    expect(await screen.findByText(/already applied for this role/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /try again/i })).not.toBeInTheDocument();
+  });
+
+  test("an unknown careers page says so", async () => {
+    window.location.hash = "#/c/no-such-co";
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: /doesn't exist/i })).toBeInTheDocument();
+  });
+});
+
+// ======================================================================
+describe("company accounts", () => {
+  test("sign up, post the first role from a template, and share the link", async () => {
+    window.location.hash = "#/signup";
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /create account/i }));
+    expect(screen.getByText(/enter your company's name/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/company name/i), { target: { value: "Nile Tech" } });
+    fireEvent.change(screen.getByLabelText(/work email/i), { target: { value: "hr@nile.example" } });
+    fireEvent.change(screen.getByLabelText(/^password/i), { target: { value: "goodpassword" } });
+    fireEvent.click(screen.getByRole("button", { name: /create account/i }));
+    expect(await screen.findByRole("heading", { name: /post your first role/i })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("recrify_session_v1")).token).toBe("TOKEN");
+    fireEvent.click(screen.getByRole("button", { name: "Accountant" }));
+    expect(screen.getByLabelText(/job title/i).value).toBe("Accountant");
+    fireEvent.change(screen.getByLabelText(/^location/i), { target: { value: "Cairo" } });
+    fireEvent.click(screen.getByRole("button", { name: /publish role/i }));
+    expect(await screen.findByRole("heading", { name: /share your careers page/i })).toBeInTheDocument();
+    const created = bodyOf(callsTo("/api/jobs", "POST")[0]);
+    expect(created.title).toBe("Accountant");
+    expect(created.requirements).toMatch(/^Location: Cairo\n\nAbout the role:/);
+    expect(screen.getByDisplayValue(/#\/c\/nile-tech\/jobs\//)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /go to my workspace/i }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
+  });
+
+  test("review a candidate: reasons for the score, decision, notes and message", async () => {
+    localStorage.setItem("recrify_session_v1", JSON.stringify({ kind: "company", token: "TOKEN", company: COMPANY }));
+    window.location.hash = "#/hr/candidates/job_1";
+    render(<App />);
+    fireEvent.click(await screen.findByText("Mona Hassan"));
+    const drawer = screen.getByRole("dialog", { name: /candidate/i });
+    expect(within(drawer).getByText(/5 years of Python at Acme/)).toBeInTheDocument();
+    expect(within(drawer).getByText(/no evidence found in the resume/i)).toBeInTheDocument();
+    expect(within(drawer).getByText(/resume 80 × 60% \+ interview 70 × 40% = 76/i)).toBeInTheDocument();
+    expect(within(drawer).getByText(/your team makes the decision/i)).toBeInTheDocument();
+    fireEvent.click(within(drawer).getByRole("tab", { name: /^interview/i }));
+    expect(within(drawer).getByText(/concrete example given/i)).toBeInTheDocument();
+    // decision
+    await act(async () => { fireEvent.click(within(drawer).getByRole("button", { name: /^shortlist$/i })); });
+    expect(bodyOf(callsTo("/api/applications/app_1", "PATCH")[0])).toEqual({ status: "shortlisted" });
+    await waitFor(() => expect(within(drawer).getAllByText("Shortlisted").length).toBeGreaterThan(0));
+    // ready-made messages in the candidate's language (Arabic here)
+    const mail = within(drawer).getByRole("link", { name: /^email$/i });
+    expect(decodeURIComponent(mail.getAttribute("href"))).toMatch(/^mailto:mona@example.com\?subject=طلبك لوظيفة Backend Engineer لدى Nile Tech/);
+    expect(within(drawer).getByRole("link", { name: /whatsapp/i }).getAttribute("href")).toMatch(/^https:\/\/wa\.me\/201001234567\?text=/);
+    // notes
+    fireEvent.click(within(drawer).getByRole("tab", { name: /notes/i }));
+    fireEvent.change(within(drawer).getByLabelText(/private notes/i), { target: { value: "Call Sunday" } });
+    await act(async () => { fireEvent.click(within(drawer).getByRole("button", { name: /save note/i })); });
+    expect(bodyOf(callsTo("/api/applications/app_1", "PATCH")[1])).toEqual({ notes: "Call Sunday" });
+  });
+
+  test("decision filters and Excel export", async () => {
+    server.applications = [SERVER_APP, { ...SERVER_APP, id: "app_2", candidateName: "Ali Omar", candidateEmail: "ali@example.com", status: "rejected", resumeScore: 40 }];
+    localStorage.setItem("recrify_session_v1", JSON.stringify({ kind: "company", token: "TOKEN", company: COMPANY }));
+    window.location.hash = "#/hr/candidates/job_1";
+    render(<App />);
+    await screen.findByText("Mona Hassan");
+    fireEvent.click(screen.getByRole("tab", { name: /rejected/i }));
+    expect(screen.queryByText("Mona Hassan")).not.toBeInTheDocument();
+    expect(screen.getByText("Ali Omar")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /^all/i }));
+    fireEvent.click(screen.getByRole("button", { name: /export to excel/i }));
+    expect(window.URL.createObjectURL).toHaveBeenCalled();
+    const blob = window.URL.createObjectURL.mock.calls[0][0];
+    const text = await new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsText(blob); });
+    expect(text).toMatch(/Mona Hassan/);
+    expect(text).toMatch(/Rejected/);
+  });
+
+  test("close and reopen a role", async () => {
+    localStorage.setItem("recrify_session_v1", JSON.stringify({ kind: "company", token: "TOKEN", company: COMPANY }));
+    window.location.hash = "#/hr/jobs";
+    render(<App />);
+    await screen.findByText("Backend Engineer");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^close backend engineer/i })); });
+    expect(bodyOf(callsTo("/api/jobs/job_1", "PATCH")[0])).toEqual({ status: "closed" });
+    expect(await screen.findByRole("button", { name: /reopen backend engineer/i })).toBeInTheDocument();
+  });
+
+  test("an expired sign-in goes back to the sign-in page with a note", async () => {
+    server.workspaceStatus = 401;
+    localStorage.setItem("recrify_session_v1", JSON.stringify({ kind: "company", token: "OLD", company: COMPANY }));
+    window.location.hash = "#/hr";
+    render(<App />);
+    expect(await screen.findByText(/you were signed out/i)).toBeInTheDocument();
+    expect(localStorage.getItem("recrify_session_v1")).toBeNull();
+  });
+
+  test("wrong password is explained", async () => {
+    window.location.hash = "#/login";
+    render(<App />);
+    fireEvent.change(screen.getByLabelText(/^email/i), { target: { value: "hr@nile.example" } });
+    fireEvent.change(screen.getByLabelText(/^password/i), { target: { value: "bad" } });
+    fireEvent.click(screen.getByRole("button", { name: /^sign in/i }));
+    expect(await screen.findByText(/don't match an account/i)).toBeInTheDocument();
+  });
+});
+
+// ======================================================================
+describe("demo workspace (no account)", () => {
+  test("opens from the sign-in page and works in the browser only", async () => {
+    window.location.hash = "#/login";
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /explore the demo workspace/i }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByText(/you're in the demo workspace/i)).toBeInTheDocument();
+    expect(callsTo("/api/workspace").length).toBe(0);
+    await go("#/hr/candidates/seed_backend_developer_riyadh");
+    const rows = screen.getAllByRole("row");
+    expect(rows.length).toBeGreaterThan(2);
+    // the top candidate is first; turning them down is saved in this browser
+    const top = SEEDED_APPLICATIONS.filter((a) => a.jobId === "seed_backend_developer_riyadh").sort((a, b) => b.finalScore - a.finalScore)[0];
+    expect(rows[1]).toHaveTextContent(top.candidateName);
+    fireEvent.click(rows[1]);
+    const drawer = screen.getByRole("dialog", { name: /candidate/i });
+    expect(within(drawer).getByRole("heading", { name: "Requirements" })).toBeInTheDocument();
+    await act(async () => { fireEvent.click(within(drawer).getByRole("button", { name: /not moving forward/i })); });
+    const saved = JSON.parse(localStorage.getItem("ai_hiring_applications_v2"));
+    expect(saved.find((a) => a.id === top.id).status).toBe("rejected");
+    // settings explain the demo
+    await go("#/hr/settings");
+    expect(screen.getByRole("heading", { name: /this is the demo workspace/i })).toBeInTheDocument();
+    // a recruiter's own test entries can be cleared, leaving only the sample data
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^reset the demo$/i })); });
+    await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^reset the demo$/i })); });
+    const reset = JSON.parse(localStorage.getItem("ai_hiring_applications_v2"));
+    expect(reset.length).toBe(SEEDED_APPLICATIONS.length);
+    expect(reset.find((a) => a.id === top.id).status).toBe(top.status);
+    // leave demo
+    fireEvent.click(screen.getByRole("button", { name: /leave demo/i }));
+    await waitFor(() => expect(window.location.hash).toBe("#/"));
+    await screen.findByRole("link", { name: /see all \d+ roles/i });
+  });
 });

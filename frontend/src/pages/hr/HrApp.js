@@ -1,0 +1,112 @@
+import React, { useMemo, useState } from "react";
+import { FiAlertCircle, FiBarChart2, FiBriefcase, FiExternalLink, FiGrid, FiLogOut, FiMenu, FiRefreshCw, FiSearch, FiSettings, FiX } from "react-icons/fi";
+import { Logo, Spinner } from "../../components/ui";
+import { LanguageSwitch } from "../../components/SiteLayout";
+import { navigate, careersPath } from "../../lib/router";
+import { t } from "../../lib/i18n";
+import Overview from "./Overview";
+import JobsSection from "./JobsSection";
+import CandidatesSection from "./CandidatesSection";
+import SourcingSection from "./SourcingSection";
+import SettingsSection from "./SettingsSection";
+import { BackButton } from "../../components/BackButton";
+
+const NAV_KEYS = ["overview", "jobs", "candidates", "sourcing", "settings"];
+
+export default function HrApp({ route, ws, session, onSessionChange, onSignOut }) {
+  const { jobs, applications } = ws;
+  const company = ws.company || session?.company || {};
+  const isDemo = session?.kind === "demo";
+  const [menuOpen, setMenuOpen] = useState(false);
+  const section = NAV_KEYS.includes(route.section) ? route.section : "overview";
+  const selectedJob = useMemo(() => jobs.find((j) => j.id === route.jobId) || jobs[0] || null, [jobs, route.jobId]);
+  const selectJob = (jobId) => navigate(`/hr/${section}/${encodeURIComponent(jobId)}`);
+  const go = (key, jobId) => {
+    setMenuOpen(false);
+    navigate(jobId ? `/hr/${key}/${encodeURIComponent(jobId)}` : `/hr/${key}`);
+  };
+
+  const counts = useMemo(() => {
+    const byJob = {};
+    for (const a of applications) byJob[a.jobId] = (byJob[a.jobId] || 0) + 1;
+    return byJob;
+  }, [applications]);
+  const toReview = applications.filter((a) => (a.status || "new") === "new" && jobs.some((j) => j.id === a.jobId)).length;
+
+  const nav = [
+    { key: "overview", label: t("Overview"), icon: <FiGrid /> },
+    { key: "jobs", label: t("Roles"), icon: <FiBriefcase />, count: jobs.length },
+    { key: "candidates", label: t("Candidates"), icon: <FiBarChart2 />, count: toReview, countTitle: t("To review") },
+    { key: "sourcing", label: t("Sourcing"), icon: <FiSearch /> },
+    { key: "settings", label: t("Settings"), icon: <FiSettings /> },
+  ];
+
+  let content;
+  if (ws.loading && !jobs.length) {
+    content = <div className="center-block"><Spinner size={28} label={t("Loading your workspace…")} /></div>;
+  } else if (ws.error && !jobs.length) {
+    content = (
+      <div className="alert alert-error" role="alert">
+        <FiAlertCircle aria-hidden="true" />
+        <div><strong>{t("Your workspace couldn't be loaded.")}</strong><span className="small">{ws.error.message}</span></div>
+        <button className="btn btn-secondary btn-sm" onClick={ws.reload}><FiRefreshCw /> {t("Try again")}</button>
+      </div>
+    );
+  } else if (section === "overview") content = <Overview ws={ws} company={company} counts={counts} go={go} />;
+  else if (section === "jobs") content = <JobsSection key={route.jobId === "new" ? "new" : "list"} ws={ws} company={company} counts={counts} go={go} openNew={route.jobId === "new"} />;
+  else if (section === "candidates") content = <CandidatesSection ws={{ ...ws, company }} job={selectedJob} onSelectJob={selectJob} />;
+  else if (section === "sourcing") content = <SourcingSection ws={ws} company={company} job={selectedJob} onSelectJob={selectJob} />;
+  else content = <SettingsSection ws={ws} company={company} session={session} onSessionChange={onSessionChange} onSignOut={onSignOut} />;
+
+  return (
+    <div className={`hr-shell ${menuOpen ? "menu-open" : ""}`}>
+      <aside className="hr-sidebar" aria-label={t("Hiring workspace")}>
+        <div className="hr-sidebar-top">
+          <Logo subtitle={t("Hiring")} />
+          <button className="icon-btn hr-menu-close" aria-label={t("Close menu")} onClick={() => setMenuOpen(false)}><FiX /></button>
+        </div>
+        <nav className="hr-nav">
+          {nav.map((item) => (
+            <button
+              key={item.key}
+              className={`hr-nav-item ${section === item.key ? "is-active" : ""}`}
+              aria-current={section === item.key ? "page" : undefined}
+              onClick={() => go(item.key, item.key === "candidates" || item.key === "sourcing" ? selectedJob?.id : "")}
+            >
+              {item.icon}<span>{item.label}</span>
+              {item.count > 0 && <span className="nav-count" title={item.countTitle}>{item.count}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="hr-sidebar-foot">
+          <a className="hr-nav-item" href={`#${careersPath(company.slug || "demo")}`} target="_blank" rel="noreferrer"><FiExternalLink /><span>{t("View careers page")}</span></a>
+          <button className="hr-nav-item" onClick={() => onSignOut()}><FiLogOut /><span>{isDemo ? t("Leave demo") : t("Sign out")}</span></button>
+        </div>
+      </aside>
+      {menuOpen && <div className="hr-scrim" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+
+      <div className="hr-main">
+        {isDemo && (
+          <div className="demo-banner">
+            {t("You're in the demo workspace. Data stays in this browser.")} <a href="#/signup">{t("Create your company account")}</a>
+          </div>
+        )}
+        <header className="hr-topbar">
+          <button className="icon-btn hr-menu-btn" aria-label={t("Open menu")} onClick={() => setMenuOpen(true)}><FiMenu /></button>
+          <h1>{nav.find((n) => n.key === section)?.label}</h1>
+          <div className="hr-topbar-right">
+            <LanguageSwitch compact />
+            <span className="avatar" aria-hidden="true">{(company.name || "R").trim()[0]?.toUpperCase()}</span>
+            <span className="hide-mobile small" dir="auto">{company.name}</span>
+          </div>
+        </header>
+        <div className="hr-content">
+          {section !== "overview" && (
+            <div className="hr-back"><BackButton fallback={section === "jobs" && route.jobId ? "/hr/jobs" : "/hr"} /></div>
+          )}
+          {content}
+        </div>
+      </div>
+    </div>
+  );
+}

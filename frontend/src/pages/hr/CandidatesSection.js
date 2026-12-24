@@ -1,0 +1,209 @@
+import React, { useMemo, useState } from "react";
+import { FiDownload, FiFileText, FiSearch, FiTrash2, FiUsers } from "react-icons/fi";
+import { ConfirmDialog, EmptyState, ScoreBar, StatusBadge, TierBadge } from "../../components/ui";
+import { useToast } from "../../components/Toasts";
+import { downloadDocument } from "../../lib/api";
+import { ensureArray } from "../../lib/core";
+import { downloadCsv } from "../../lib/csv";
+import { formatDate, initials } from "../../lib/jobs";
+import { t } from "../../lib/i18n";
+import { useRanking } from "./useRanking";
+import CandidateDrawer from "./CandidateDrawer";
+import JobPicker from "./JobPicker";
+
+export function rankingReportBody(job, ranked) {
+  return {
+    job_title: job.title,
+    job_description: job.requirements,
+    generated_at: new Date().toISOString(),
+    applicants: ranked.map((a, idx) => ({
+      rank: idx + 1,
+      candidate_name: a.candidateName,
+      candidate_email: a.candidateEmail,
+      final_score: a.computedFinalScore ?? a.finalScore ?? 0,
+      resume_score: a.resumeScore ?? 0,
+      interview_score: a.computedInterviewScore ?? a.interviewScore ?? 0,
+      qualification_assessment: a.ats?.summary || a.ats?.qualification_assessment || "",
+      strengths: ensureArray(a.ats?.strengths),
+      weaknesses: ensureArray(a.ats?.weaknesses),
+      interview_summary: a.interviewSummary || "",
+      applied_at: a.createdAt || a.completedAt || "",
+      completed_at: a.completedAt || "",
+    })),
+  };
+}
+
+const STATUS_FILTERS = ["all", "new", "shortlisted", "hired", "rejected"];
+
+export default function CandidatesSection({ ws, job, onSelectJob }) {
+  const { jobs, applications, actions } = ws;
+  const toast = useToast();
+  const ranked = useRanking(applications, job);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const [topN, setTopN] = useState("all");
+  const [openId, setOpenId] = useState(null);
+  const [downloading, setDownloading] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const counts = useMemo(() => {
+    const c = {};
+    for (const a of applications) c[a.jobId] = (c[a.jobId] || 0) + 1;
+    return c;
+  }, [applications]);
+
+  const statusCounts = useMemo(() => {
+    const c = { all: ranked.length, new: 0, shortlisted: 0, hired: 0, rejected: 0 };
+    for (const a of ranked) c[a.status || "new"] = (c[a.status || "new"] || 0) + 1;
+    return c;
+  }, [ranked]);
+
+  const withRank = useMemo(() => ranked.map((a, i) => ({ ...a, rank: i + 1 })), [ranked]);
+  const filtered = status === "all" ? withRank : withRank.filter((a) => (a.status || "new") === status);
+  const shortlist = topN === "all" ? filtered : filtered.slice(0, Number(topN));
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return shortlist.filter((a) => !q || `${a.candidateName} ${a.candidateEmail} ${a.candidatePhone || ""}`.toLowerCase().includes(q));
+  }, [shortlist, query]);
+  const open = withRank.find((a) => a.id === openId) || null;
+
+  if (!job) {
+    return <EmptyState icon={<FiUsers />} title={t("No roles yet")}>{t("Create a role first. Its applicants will appear here, ranked by score.")}</EmptyState>;
+  }
+
+  async function downloadRanking() {
+    setDownloading(true);
+    try {
+      const name = await downloadDocument("/generate_ranking_report", rankingReportBody(job, shortlist), "ranked_applicants_report.docx");
+      toast.success(t("Saved {name}", { name }), { title: t("Shortlist report downloaded") });
+    } catch (e) {
+      toast.error(e.message, { title: t("Download failed") });
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  function exportCsv() {
+    const rows = [[t("Rank"), t("Name"), t("Email"), t("Phone"), t("Decision"), t("Final score"), t("Resume"), t("Interview"), t("Applied"), t("Notes")]];
+    for (const a of shortlist) {
+      rows.push([a.rank, a.candidateName, a.candidateEmail, a.candidatePhone || "", t({ new: "New", shortlisted: "Shortlisted", rejected: "Rejected", hired: "Hired" }[a.status || "new"]),
+        a.computedFinalScore, Math.round(a.resumeScore ?? 0), a.computedInterviewScore, formatDate(a.completedAt || a.createdAt), a.notes || ""]);
+    }
+    const safeTitle = job.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "candidates";
+    downloadCsv(`${safeTitle} - candidates.csv`, rows);
+  }
+
+  async function clearForJob() {
+    setBusy(true);
+    try {
+      await actions.deleteApplicationsForJob(job.id);
+      setConfirmClear(false);
+      toast.success(t("All candidates for {title} were removed.", { title: job.title }));
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const statusLabel = { all: t("All"), new: t("New"), shortlisted: t("Shortlisted"), hired: t("Hired"), rejected: t("Rejected") };
+
+  return (
+    <div className="stack-lg">
+      <div className="section-toolbar wrap">
+        <JobPicker jobs={jobs} job={job} onSelect={onSelectJob} counts={counts} />
+        <div className="toolbar-group">
+          <div className="search-input small-search">
+            <FiSearch aria-hidden="true" />
+            <input type="search" placeholder={t("Search candidates")} aria-label={t("Search candidates")} value={query} onChange={(e) => setQuery(e.target.value)} />
+          </div>
+          <select className="input select-sm" aria-label={t("Shortlist size")} value={topN} onChange={(e) => setTopN(e.target.value)}>
+            <option value="all">{t("All candidates")}</option>
+            {[3, 5, 10, 15].map((n) => <option key={n} value={String(n)}>{t("Top {n}", { n })}</option>)}
+          </select>
+          <button className="btn btn-secondary" onClick={exportCsv} disabled={!shortlist.length} title={t("Opens in Excel or Google Sheets")}>
+            <FiFileText /> {t("Export to Excel")}
+          </button>
+          <button className="btn btn-primary" onClick={downloadRanking} disabled={!shortlist.length || downloading}>
+            <FiDownload /> {downloading ? t("Preparing…") : t("Download shortlist")}
+          </button>
+        </div>
+      </div>
+
+      {ranked.length > 0 && (
+        <div className="filter-tabs" role="tablist" aria-label={t("Filter by decision")}>
+          {STATUS_FILTERS.map((s) => (
+            <button key={s} role="tab" aria-selected={status === s} className={`filter-tab ${status === s ? "is-active" : ""}`} onClick={() => setStatus(s)}>
+              {statusLabel[s]} <span className="nav-count">{statusCounts[s] || 0}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {ranked.length === 0 ? (
+        <EmptyState icon={<FiUsers />} title={t("No applicants yet")}>
+          {t("Applicants for {title} appear here as soon as they finish their interview. Share the role's link to start receiving them.", { title: job.title })}
+        </EmptyState>
+      ) : visible.length === 0 ? (
+        <EmptyState icon={<FiSearch />} title={t("No candidates match")} action={<button className="btn btn-ghost" onClick={() => { setQuery(""); setStatus("all"); }}>{t("Show all")}</button>} />
+      ) : (
+        <div className="table-wrap">
+          <table className="table table-hover">
+            <thead>
+              <tr>
+                <th className="col-rank">#</th>
+                <th>{t("Candidate")}</th>
+                <th className="col-score">{t("Final score")}</th>
+                <th className="hide-mobile">{t("Resume")}</th>
+                <th className="hide-mobile">{t("Interview")}</th>
+                <th className="hide-tablet">{t("Applied")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((a) => (
+                <tr key={a.id} onClick={() => setOpenId(a.id)} tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter") setOpenId(a.id); }} aria-label={t("Open {name}", { name: a.candidateName })}>
+                  <td className="col-rank"><span className={`rank rank-${a.rank <= 3 ? a.rank : "n"}`}>{a.rank}</span></td>
+                  <td>
+                    <div className="person-cell">
+                      <span className="avatar avatar-sm" aria-hidden="true">{initials(a.candidateName)}</span>
+                      <div>
+                        <strong dir="auto">{a.candidateName}</strong> {a.status && a.status !== "new" && <StatusBadge status={a.status} />}
+                        <div className="muted small ltr-inline">{a.candidateEmail || "—"}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="col-score">
+                    <ScoreBar score={a.computedFinalScore} />
+                    <TierBadge score={a.computedFinalScore} />
+                  </td>
+                  <td className="hide-mobile">{Math.round(a.resumeScore ?? 0)}</td>
+                  <td className="hide-mobile">{Math.round(a.computedInterviewScore ?? 0)}</td>
+                  <td className="hide-tablet muted small">{formatDate(a.completedAt || a.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {ranked.length > 0 && (
+        <div className="danger-zone">
+          <button className="btn btn-ghost danger-text btn-sm" onClick={() => setConfirmClear(true)}><FiTrash2 /> {t("Remove all candidates for this role")}</button>
+        </div>
+      )}
+
+      <CandidateDrawer key={open?.id || "none"} application={open} job={job} rank={open?.rank} onClose={() => setOpenId(null)} ws={ws} />
+
+      <ConfirmDialog
+        open={confirmClear}
+        busy={busy}
+        title={t("Remove all candidates?")}
+        message={t("All {n} applications for {title} will be deleted. This can't be undone.", { n: ranked.length, title: job.title })}
+        confirmLabel={t("Remove all")}
+        onConfirm={clearForJob}
+        onCancel={() => setConfirmClear(false)}
+      />
+    </div>
+  );
+}
