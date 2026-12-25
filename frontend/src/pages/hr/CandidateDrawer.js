@@ -1,13 +1,13 @@
 import React, { useState } from "react";
 import {
   FiAlertTriangle, FiCheck, FiCheckCircle, FiDownload, FiInfo, FiMail, FiMessageCircle, FiMinusCircle,
-  FiPhone, FiRotateCcw, FiStar, FiTrash2, FiXCircle,
+  FiHelpCircle, FiPhone, FiRotateCcw, FiStar, FiTrash2, FiUpload, FiXCircle,
 } from "react-icons/fi";
 import { ConfirmDialog, Drawer, RichText, ScoreRing, Spinner, StatusBadge, TierBadge } from "../../components/ui";
 import { useToast } from "../../components/Toasts";
 import { downloadDocument } from "../../lib/api";
 import { detectLikelyAiAnswer, ensureArray } from "../../lib/core";
-import { formatDate, initials } from "../../lib/jobs";
+import { formatDate, initials, questionsFor, realEmail } from "../../lib/jobs";
 import { languageLabel } from "../../lib/config";
 import { t } from "../../lib/i18n";
 
@@ -138,7 +138,11 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
   const wr = Math.round((job.weightResume ?? 0.6) * 100);
   const msgKind = status === "new" ? "" : status;
   const msg = msgKind ? messageTemplate(msgKind, app, job, company) : null;
-  const mailHref = msg && app.candidateEmail ? `mailto:${app.candidateEmail}?subject=${encodeURIComponent(msg.subject)}&body=${encodeURIComponent(msg.body)}` : "";
+  const email = realEmail(app);
+  const cvOnly = Boolean(app.cvOnly);
+  const mustMissing = ensureArray(ats.must_have_missing);
+  const questions = questionsFor(app);
+  const mailHref = msg && email ? `mailto:${email}?subject=${encodeURIComponent(msg.subject)}&body=${encodeURIComponent(msg.body)}` : "";
   const waHref = msg && app.candidatePhone ? whatsappLink(app.candidatePhone, msg.body) : "";
   const summaryText = ats.summary || ats.qualification_assessment;
 
@@ -161,12 +165,15 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
         <div>
           <h3 dir="auto">{app.candidateName} <StatusBadge status={status} /></h3>
           <div className="contact-row">
-            {app.candidateEmail && <a className="muted small ltr-inline" href={`mailto:${app.candidateEmail}`}><FiMail /> {app.candidateEmail}</a>}
+            {email ? <a className="muted small ltr-inline" href={`mailto:${email}`}><FiMail /> {email}</a> : <span className="muted small">{t("No email found in the CV")}</span>}
             {app.candidatePhone && <a className="muted small ltr-inline" href={`tel:${app.candidatePhone.replace(/\s+/g, "")}`}><FiPhone /> {app.candidatePhone}</a>}
           </div>
           <div className="muted small">
-            {job.title}{rank ? ` · ${t("Ranked #{n}", { n: rank })}` : ""} · {t("Applied {date}", { date: formatDate(app.completedAt || app.createdAt) })}{app.language ? ` · ${languageLabel(app.language)}` : ""}
+            {job.title}{rank ? ` · ${t("Ranked #{n}", { n: rank })}` : ""} · {cvOnly ? t("Added {date}", { date: formatDate(app.createdAt) }) : t("Applied {date}", { date: formatDate(app.completedAt || app.createdAt) })}{app.language ? ` · ${languageLabel(app.language)}` : ""}
           </div>
+          {cvOnly && (
+            <div className="muted small"><FiUpload aria-hidden="true" /> {t("Added from a CV")}{ats.file_name ? <> · <span dir="auto">{ats.file_name}</span></> : null}{ats.scanned ? ` · ${t("read from a scan")}` : ""}</div>
+          )}
         </div>
       </div>
 
@@ -201,13 +208,22 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
           </div>
         </div>
         <div className="score-parts">
-          <div><span className="muted small">{t("Resume ({w}%)", { w: wr })}</span><strong>{Math.round(app.resumeScore ?? 0)}</strong></div>
-          <div><span className="muted small">{t("Interview ({w}%)", { w: 100 - wr })}</span><strong>{Math.round(interviewScore)}</strong></div>
+          <div><span className="muted small">{cvOnly ? t("Resume") : t("Resume ({w}%)", { w: wr })}</span><strong>{Math.round(app.resumeScore ?? 0)}</strong></div>
+          <div><span className="muted small">{cvOnly ? t("Interview") : t("Interview ({w}%)", { w: 100 - wr })}</span><strong>{cvOnly ? t("Not yet") : Math.round(interviewScore)}</strong></div>
         </div>
       </div>
-      <p className="formula small muted ltr-inline">
-        {t("How it's worked out: resume {r} × {wr}% + interview {i} × {wi}% = {f}", { r: Math.round(app.resumeScore ?? 0), wr, i: Math.round(interviewScore), wi: 100 - wr, f: final })}
-      </p>
+      {cvOnly ? (
+        <p className="formula small muted">{t("Scored from the CV only. To add an interview, invite them to apply on your careers page.")}</p>
+      ) : (
+        <p className="formula small muted ltr-inline">
+          {t("How it's worked out: resume {r} × {wr}% + interview {i} × {wi}% = {f}", { r: Math.round(app.resumeScore ?? 0), wr, i: Math.round(interviewScore), wi: 100 - wr, f: final })}
+        </p>
+      )}
+      {mustMissing.length > 0 && (
+        <div className="alert alert-warn compact" role="status">
+          <FiAlertTriangle aria-hidden="true" /> <span>{t("Missing a must-have: {list}. The resume score is capped at 35.", { list: mustMissing.join(", ") })}</span>
+        </div>
+      )}
 
       <div className="tabs" role="tablist">
         {[["summary", t("Why this score")], ["interview", t("Interview ({n})", { n: qas.length })], ["resume", t("Resume")], ["notes", t("Notes")]].map(([key, label]) => (
@@ -233,11 +249,23 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
                     <span className="req-icon" aria-label={{ yes: t("Met"), partly: t("Partly met"), no: t("Not shown") }[r.met]}>{MET_ICON[r.met] || MET_ICON.no}</span>
                     <div>
                       <strong dir="auto">{r.requirement}</strong>
-                      {r.evidence ? <q dir="auto">{r.evidence}</q> : <span className="muted small">{t("No evidence found in the resume.")}</span>}
+                      {(r.mustHave || r.weight > 1) && (
+                        <span className="req-tags">
+                          {r.mustHave && <span className="chip chip-must">{t("Must-have")}</span>}
+                          {r.weight > 1 && <span className="chip chip-weight">{t("Weight ×{n}", { n: r.weight })}</span>}
+                        </span>
+                      )}
+                      {r.evidence ? <q dir="auto">{r.evidence}</q> : <span className="muted small req-none">{t("No evidence found in the resume.")}</span>}
                     </div>
                   </li>
                 ))}
               </ul>
+            </section>
+          )}
+          {questions.length > 0 && (
+            <section>
+              <h4><FiHelpCircle aria-hidden="true" /> {t("Questions to ask")}</h4>
+              <ol className="question-list">{questions.map((q, i) => <li key={i} dir="auto">{q}</li>)}</ol>
             </section>
           )}
           <div className="grid-2 tight">

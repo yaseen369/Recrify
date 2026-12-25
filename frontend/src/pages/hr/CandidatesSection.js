@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from "react";
-import { FiDownload, FiFileText, FiSearch, FiTrash2, FiUsers } from "react-icons/fi";
+import { FiAlertTriangle, FiDownload, FiFileText, FiGrid, FiSearch, FiTrash2, FiUploadCloud, FiUsers } from "react-icons/fi";
 import { ConfirmDialog, EmptyState, ScoreBar, StatusBadge, TierBadge } from "../../components/ui";
 import { useToast } from "../../components/Toasts";
 import { downloadDocument } from "../../lib/api";
 import { ensureArray } from "../../lib/core";
 import { downloadCsv } from "../../lib/csv";
-import { formatDate, initials } from "../../lib/jobs";
-import { t } from "../../lib/i18n";
+import { formatDate, initials, questionsFor, realEmail } from "../../lib/jobs";
+import { t, useI18n } from "../../lib/i18n";
+import BulkUpload from "./BulkUpload";
 import { useRanking } from "./useRanking";
 import CandidateDrawer from "./CandidateDrawer";
 import JobPicker from "./JobPicker";
@@ -19,7 +20,7 @@ export function rankingReportBody(job, ranked) {
     applicants: ranked.map((a, idx) => ({
       rank: idx + 1,
       candidate_name: a.candidateName,
-      candidate_email: a.candidateEmail,
+      candidate_email: realEmail(a),
       final_score: a.computedFinalScore ?? a.finalScore ?? 0,
       resume_score: a.resumeScore ?? 0,
       interview_score: a.computedInterviewScore ?? a.interviewScore ?? 0,
@@ -35,6 +36,27 @@ export function rankingReportBody(job, ranked) {
 
 const STATUS_FILTERS = ["all", "new", "shortlisted", "hired", "rejected"];
 
+// One row per candidate, for Excel and CSV.
+export function rankingSheet(job, list) {
+  const decision = { new: "New", shortlisted: "Shortlisted", rejected: "Rejected", hired: "Hired" };
+  const headers = [t("Rank"), t("Name"), t("Email"), t("Phone"), t("Decision"), t("Final score"), t("Resume"), t("Interview"),
+    t("Requirements met"), t("Missing must-haves"), t("Strengths"), t("Gaps"), t("Questions to ask"), t("Source"), t("Applied"), t("Notes")];
+  const rows = list.map((a) => {
+    const reqs = ensureArray(a.ats?.requirements);
+    const met = reqs.filter((r) => r.met === "yes").length;
+    return [
+      a.rank, a.candidateName, realEmail(a), a.candidatePhone || "", t(decision[a.status || "new"]),
+      a.computedFinalScore, Math.round(a.resumeScore ?? 0), a.cvOnly ? t("Not yet") : a.computedInterviewScore,
+      reqs.length ? `${met}/${reqs.length}` : "", ensureArray(a.ats?.must_have_missing).join("; "),
+      ensureArray(a.ats?.strengths).join("; "), ensureArray(a.ats?.weaknesses).join("; "), questionsFor(a).join(" | "),
+      a.cvOnly ? t("Uploaded CV") : t("Applied with interview"), formatDate(a.completedAt || a.createdAt), a.notes || "",
+    ];
+  });
+  return { headers, rows };
+}
+
+const BULK_LIMIT = { company: 100, demo: 10 };
+
 export default function CandidatesSection({ ws, job, onSelectJob }) {
   const { jobs, applications, actions } = ws;
   const toast = useToast();
@@ -46,6 +68,9 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
   const [downloading, setDownloading] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const { lang } = useI18n();
 
   const counts = useMemo(() => {
     const c = {};
@@ -84,14 +109,24 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
     }
   }
 
+  const safeTitle = job.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "candidates";
+
   function exportCsv() {
-    const rows = [[t("Rank"), t("Name"), t("Email"), t("Phone"), t("Decision"), t("Final score"), t("Resume"), t("Interview"), t("Applied"), t("Notes")]];
-    for (const a of shortlist) {
-      rows.push([a.rank, a.candidateName, a.candidateEmail, a.candidatePhone || "", t({ new: "New", shortlisted: "Shortlisted", rejected: "Rejected", hired: "Hired" }[a.status || "new"]),
-        a.computedFinalScore, Math.round(a.resumeScore ?? 0), a.computedInterviewScore, formatDate(a.completedAt || a.createdAt), a.notes || ""]);
+    const { headers, rows } = rankingSheet(job, shortlist);
+    downloadCsv(`${safeTitle} - candidates.csv`, [headers, ...rows]);
+  }
+
+  async function exportXlsx() {
+    setExporting(true);
+    try {
+      const { headers, rows } = rankingSheet(job, shortlist);
+      const name = await downloadDocument("/generate_ranking_xlsx", { job_title: job.title, language: lang, headers, rows }, `${safeTitle} - candidates.xlsx`);
+      toast.success(t("Saved {name}", { name }), { title: t("Excel file downloaded") });
+    } catch (e) {
+      toast.error(e.message, { title: t("Download failed") });
+    } finally {
+      setExporting(false);
     }
-    const safeTitle = job.title.replace(/[\\/:*?"<>|]+/g, " ").trim() || "candidates";
-    downloadCsv(`${safeTitle} - candidates.csv`, rows);
   }
 
   async function clearForJob() {
@@ -122,8 +157,14 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
             <option value="all">{t("All candidates")}</option>
             {[3, 5, 10, 15].map((n) => <option key={n} value={String(n)}>{t("Top {n}", { n })}</option>)}
           </select>
-          <button className="btn btn-secondary" onClick={exportCsv} disabled={!shortlist.length} title={t("Opens in Excel or Google Sheets")}>
-            <FiFileText /> {t("Export to Excel")}
+          <button className="btn btn-secondary" onClick={() => setBulkOpen(true)}>
+            <FiUploadCloud /> {t("Upload CVs")}
+          </button>
+          <button className="btn btn-secondary" onClick={exportXlsx} disabled={!shortlist.length || exporting} title={t("An Excel file with scores, must-haves and questions")}>
+            <FiGrid /> {exporting ? t("Preparing…") : t("Excel")}
+          </button>
+          <button className="btn btn-secondary" onClick={exportCsv} disabled={!shortlist.length} title={t("A CSV file that opens in Excel or Google Sheets")}>
+            <FiFileText /> {t("CSV")}
           </button>
           <button className="btn btn-primary" onClick={downloadRanking} disabled={!shortlist.length || downloading}>
             <FiDownload /> {downloading ? t("Preparing…") : t("Download shortlist")}
@@ -142,8 +183,8 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
       )}
 
       {ranked.length === 0 ? (
-        <EmptyState icon={<FiUsers />} title={t("No applicants yet")}>
-          {t("Applicants for {title} appear here as soon as they finish their interview. Share the role's link to start receiving them.", { title: job.title })}
+        <EmptyState icon={<FiUsers />} title={t("No applicants yet")} action={<button className="btn btn-primary" onClick={() => setBulkOpen(true)}><FiUploadCloud /> {t("Upload CVs")}</button>}>
+          {t("Applicants for {title} appear here as soon as they finish their interview. Share the role's link, or upload CVs you already have.", { title: job.title })}
         </EmptyState>
       ) : visible.length === 0 ? (
         <EmptyState icon={<FiSearch />} title={t("No candidates match")} action={<button className="btn btn-ghost" onClick={() => { setQuery(""); setStatus("all"); }}>{t("Show all")}</button>} />
@@ -169,7 +210,9 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
                       <span className="avatar avatar-sm" aria-hidden="true">{initials(a.candidateName)}</span>
                       <div>
                         <strong dir="auto">{a.candidateName}</strong> {a.status && a.status !== "new" && <StatusBadge status={a.status} />}
-                        <div className="muted small ltr-inline">{a.candidateEmail || "—"}</div>
+                        {a.cvOnly && <span className="chip chip-weight">{t("CV only")}</span>}
+                        {ensureArray(a.ats?.must_have_missing).length > 0 && <span className="chip chip-must" title={ensureArray(a.ats?.must_have_missing).join(", ")}><FiAlertTriangle aria-hidden="true" /> {t("Missing must-have")}</span>}
+                        <div className="muted small ltr-inline">{realEmail(a) || "—"}</div>
                       </div>
                     </div>
                   </td>
@@ -178,7 +221,7 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
                     <TierBadge score={a.computedFinalScore} />
                   </td>
                   <td className="hide-mobile">{Math.round(a.resumeScore ?? 0)}</td>
-                  <td className="hide-mobile">{Math.round(a.computedInterviewScore ?? 0)}</td>
+                  <td className="hide-mobile">{a.cvOnly ? <span className="muted">—</span> : Math.round(a.computedInterviewScore ?? 0)}</td>
                   <td className="hide-tablet muted small">{formatDate(a.completedAt || a.createdAt)}</td>
                 </tr>
               ))}
@@ -192,6 +235,9 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
           <button className="btn btn-ghost danger-text btn-sm" onClick={() => setConfirmClear(true)}><FiTrash2 /> {t("Remove all candidates for this role")}</button>
         </div>
       )}
+
+      <BulkUpload open={bulkOpen} onClose={() => setBulkOpen(false)} job={job} scoreCv={ws.actions.scoreCv}
+        limit={ws.kind === "company" ? BULK_LIMIT.company : BULK_LIMIT.demo} demo={ws.kind !== "company"} />
 
       <CandidateDrawer key={open?.id || "none"} application={open} job={job} rank={open?.rank} onClose={() => setOpenId(null)} ws={ws} />
 

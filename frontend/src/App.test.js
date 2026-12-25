@@ -4,9 +4,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import App, { parseRoute } from "./App";
 import { buildApplicationRecord } from "./pages/ApplyPage";
 import { messageTemplate } from "./pages/hr/CandidateDrawer";
+import { rankingSheet } from "./pages/hr/CandidatesSection";
+import { inGroups, retrySettings } from "./pages/hr/BulkUpload";
+import { cleanCriteria, formToJob, requirementsFromText } from "./pages/hr/JobForm";
+import { contactFromText, nameFromFile } from "./lib/workspace";
 import { rankApplications } from "./pages/hr/useRanking";
 import { mergeSeedRecords } from "./lib/core";
-import { parseJobText, timeAgo } from "./lib/jobs";
+import { parseJobText, questionsFor, realEmail, timeAgo } from "./lib/jobs";
 import { toCsv } from "./lib/csv";
 import { resetTrailForTests } from "./lib/router";
 import AR from "./lib/i18n-ar";
@@ -158,10 +162,36 @@ function installFetch() {
     if (u === "/upload_resume") {
       if (server.uploadMode === "503") return jsonResponse({ detail: "AI not configured" }, 503);
       if (server.uploadMode === "network") throw new TypeError("Failed to fetch");
-      return jsonResponse({ evaluation: ATS, extracted_resume_text: "Jane Tester. Python, FastAPI, PostgreSQL.", resume_token: "RESUME.TOKEN" });
+      return jsonResponse({ evaluation: server.uploadAts || ATS, extracted_resume_text: server.uploadText || "Jane Tester. Python, FastAPI, PostgreSQL.", resume_token: "RESUME.TOKEN" });
     }
     if (u === "/generate_summary_document") return fileResponse("Mona_report.docx");
     if (u === "/generate_ranking_report") return fileResponse("ranking.docx");
+    if (u === "/generate_ranking_xlsx") {
+      server.sheet = body;
+      return { ...fileResponse("x"), headers: { get: (h) => (h.toLowerCase() === "content-disposition" ? `attachment; filename="Backend Engineer - candidates.xlsx"; filename*=UTF-8''${encodeURIComponent(`${body.job_title} - candidates.xlsx`)}` : null) } };
+    }
+    let cv = u.match(/^\/api\/jobs\/([^/]+)\/cvs$/);
+    if (cv && method === "POST") {
+      const file = opts.body.get("file");
+      server.cvCalls = (server.cvCalls || 0) + 1;
+      const n = server.cvCalls;
+      server.inFlight = (server.inFlight || 0) + 1;
+      server.maxInFlight = Math.max(server.maxInFlight || 0, server.inFlight);
+      await new Promise((r) => setTimeout(r, 20));
+      server.inFlight -= 1;
+      if (file.name === "busy.pdf" && !server.busyOnce) { server.busyOnce = true; return jsonResponse({ detail: "Too many uploads. Please wait a little and try again." }, 429); }
+      if (file.name === "same.pdf") return jsonResponse({ detail: "sara@example.com is already a candidate for this role." }, 409);
+      const noMail = file.name === "nomail.pdf";
+      const application = {
+        id: `cv_${n}`, publicCode: `CV${n}`, jobId: cv[1], jobTitle: "Backend Engineer", candidateName: `Uploaded ${file.name.replace(/\.\w+$/, "")}`,
+        candidateEmail: noMail ? "cv-abc123@no-email.invalid" : `${file.name.replace(/\.\w+$/, "")}@example.com`, candidatePhone: "",
+        language: "en-US", resumeScore: 30 + n, interviewScore: 0, finalScore: 30 + n,
+        ats: { ...ATS, match_score: 30 + n, source: "upload", file_name: file.name, scanned: file.name.endsWith(".png"), must_have_missing: ["Kubernetes"] },
+        resumeExtracted: "CV", interviews: [], interviewSummary: "", status: "new", notes: "", createdAt: "2026-12-25T10:00:00Z", completedAt: "2026-12-25T10:00:00Z",
+      };
+      server.applications = [application, ...server.applications];
+      return jsonResponse({ application });
+    }
     if (u === "/api/auth/signup") {
       if (body.email === "taken@example.com") return jsonResponse({ detail: "An account with this email already exists. Try signing in." }, 409);
       server.jobs = [];
@@ -866,7 +896,7 @@ describe("company accounts", () => {
     expect(bodyOf(callsTo("/api/applications/app_1", "PATCH")[1])).toEqual({ notes: "Call Sunday" });
   });
 
-  test("decision filters and Excel export", async () => {
+  test("decision filters and CSV export", async () => {
     server.applications = [SERVER_APP, { ...SERVER_APP, id: "app_2", candidateName: "Ali Omar", candidateEmail: "ali@example.com", status: "rejected", resumeScore: 40 }];
     localStorage.setItem("recrify_session_v1", JSON.stringify({ kind: "company", token: "TOKEN", company: COMPANY }));
     window.location.hash = "#/hr/candidates/job_1";
@@ -876,7 +906,7 @@ describe("company accounts", () => {
     expect(screen.queryByText("Mona Hassan")).not.toBeInTheDocument();
     expect(screen.getByText("Ali Omar")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: /^all/i }));
-    fireEvent.click(screen.getByRole("button", { name: /export to excel/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^csv$/i }));
     expect(window.URL.createObjectURL).toHaveBeenCalled();
     const blob = window.URL.createObjectURL.mock.calls[0][0];
     const text = await new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsText(blob); });
@@ -1359,3 +1389,183 @@ describe("password reset", () => {
   });
 });
 
+
+// ======================================================================
+describe("key requirements, CV uploads and spreadsheets", () => {
+  const signedIn = () => localStorage.setItem("recrify_session_v1", JSON.stringify({ kind: "company", token: "TOKEN", company: COMPANY }));
+  const readBlob = (blob) => new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsText(blob); });
+  beforeEach(() => { retrySettings.delays = [5, 5]; });
+
+  test("helpers: requirement list, questions, hidden placeholder email, contact details, groups", async () => {
+    expect(cleanCriteria([{ text: "  Python  ", mustHave: true, weight: 5 }, { text: "python", weight: 1 }, { text: "" }, { text: "SQL", weight: 0 }]))
+      .toEqual([{ text: "Python", mustHave: true, weight: 3 }, { text: "SQL", mustHave: false, weight: 1 }]);
+    expect(requirementsFromText("About:\nWe build.\n\nRequirements:\n- Python\n- SQL databases\n\nBenefits:\n- Lunch")).toEqual(["Python", "SQL databases"]);
+    expect(requirementsFromText("المتطلبات:\n- خبرة في المحاسبة\n- إجادة Excel")).toEqual(["خبرة في المحاسبة", "إجادة Excel"]);
+    expect(formToJob({ title: "Dev", location: "", requirements: "x", questionCount: 4, resumeWeight: 60, criteria: [{ text: "Go", mustHave: true, weight: 2 }] }, "en").criteria)
+      .toEqual([{ text: "Go", mustHave: true, weight: 2 }]);
+    expect(questionsFor({ ats: { interview_questions: ["Tell us about Kubernetes."] } })).toEqual(["Tell us about Kubernetes."]);
+    expect(questionsFor({ ats: { requirements: [{ requirement: "SQL", met: "partly" }, { requirement: "Go", met: "no", mustHave: true }, { requirement: "Py", met: "yes" }] } }))
+      .toEqual(["Have you worked with Go? Tell us about a time you did.", "Can you tell us more about your experience with SQL?"]);
+    expect(realEmail({ candidateEmail: "cv-1a2b@no-email.invalid" })).toBe("");
+    expect(realEmail({ candidateEmail: "a@b.co" })).toBe("a@b.co");
+    expect(contactFromText("Sara Ahmed\nsara.ahmed@Example.com | +20 100 123 4567\n2019 2023")).toEqual({ email: "sara.ahmed@example.com", phone: "+20 100 123 4567" });
+    expect(nameFromFile("sara_ahmed-CV.pdf")).toBe("Sara Ahmed");
+    let live = 0; let most = 0; const order = [];
+    await inGroups([1, 2, 3, 4, 5, 6, 7], 3, async (x) => { live += 1; most = Math.max(most, live); await new Promise((r) => setTimeout(r, 5)); order.push(x); live -= 1; });
+    expect(most).toBe(3);
+    expect(order.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  test("a new role saves its key requirements, must-haves and weights", async () => {
+    signedIn();
+    window.location.hash = "#/hr/jobs/new";
+    render(<App />);
+    const dialog = await screen.findByRole("dialog", { name: /new role/i });
+    fireEvent.change(within(dialog).getByLabelText(/job title/i), { target: { value: "Data Analyst" } });
+    fireEvent.change(within(dialog).getByLabelText(/description and requirements/i), { target: { value: "About the role:\nReports.\n\nRequirements:\n- SQL\n- Power BI\n- Python" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /fill from the description/i }));
+    expect(within(dialog).getByLabelText("Requirement 1").value).toBe("SQL");
+    expect(within(dialog).getByLabelText("Requirement 3").value).toBe("Python");
+    fireEvent.click(within(dialog).getAllByRole("checkbox", { name: /must-have/i })[0]);
+    fireEvent.change(within(dialog).getByLabelText("Weight of requirement 2"), { target: { value: "3" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove requirement 3" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /add a requirement/i }));
+    fireEvent.change(within(dialog).getByLabelText("Requirement 3"), { target: { value: "Arabic and English" } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: /publish role|save|create/i })); });
+    const created = bodyOf(callsTo("/api/jobs", "POST")[0]);
+    expect(created.criteria).toEqual([
+      { text: "SQL", mustHave: true, weight: 1 },
+      { text: "Power BI", mustHave: false, weight: 3 },
+      { text: "Arabic and English", mustHave: false, weight: 1 },
+    ]);
+  });
+
+  test("each candidate shows must-haves, weights, a missing must-have and questions to ask", async () => {
+    server.applications = [{ ...SERVER_APP, resumeScore: 35, ats: {
+      ...ATS, must_have_missing: ["Kubernetes"], interview_questions: ["How would you learn Kubernetes in your first month?", "Tell us about an API you scaled."],
+      requirements: [{ requirement: "Python", met: "yes", evidence: "5 years of Python at Acme", weight: 2 }, { requirement: "Kubernetes", met: "no", evidence: "", mustHave: true, weight: 1 }],
+    } }];
+    signedIn();
+    window.location.hash = "#/hr/candidates/job_1";
+    render(<App />);
+    expect(await screen.findByText(/missing must-have/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Mona Hassan"));
+    const drawer = screen.getByRole("dialog", { name: /candidate/i });
+    expect(within(drawer).getByText(/missing a must-have: kubernetes\. the resume score is capped at 35/i)).toBeInTheDocument();
+    expect(within(drawer).getByText("Must-have")).toBeInTheDocument();
+    expect(within(drawer).getByText("Weight ×2")).toBeInTheDocument();
+    expect(within(drawer).getByRole("heading", { name: /questions to ask/i })).toBeInTheDocument();
+    expect(within(drawer).getByText("How would you learn Kubernetes in your first month?")).toBeInTheDocument();
+  });
+
+  test("Excel and CSV exports carry must-haves and questions", async () => {
+    server.applications = [{ ...SERVER_APP, ats: { ...ATS, must_have_missing: ["Kubernetes"], interview_questions: ["Q about Kubernetes?"] } }];
+    signedIn();
+    window.location.hash = "#/hr/candidates/job_1";
+    render(<App />);
+    await screen.findByText("Mona Hassan");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^excel$/i })); });
+    await waitFor(() => expect(server.sheet).toBeTruthy());
+    expect(server.sheet.job_title).toBe("Backend Engineer");
+    expect(server.sheet.headers).toEqual(expect.arrayContaining(["Rank", "Name", "Final score", "Missing must-haves", "Questions to ask"]));
+    const row = server.sheet.rows[0];
+    expect(row).toEqual(expect.arrayContaining(["Mona Hassan", "mona@example.com", 76, "1/2", "Kubernetes", "Q about Kubernetes?"]));
+    expect(await screen.findByText(/backend engineer - candidates\.xlsx/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^csv$/i }));
+    const csv = await readBlob(window.URL.createObjectURL.mock.calls.at(-1)[0]);
+    expect(csv).toMatch(/Missing must-haves/);
+    expect(csv).toMatch(/Kubernetes/);
+    const { headers } = rankingSheet(SERVER_JOB, []);
+    expect(headers.length).toBe(16);
+  });
+
+  test("Upload CVs scores a batch a few at a time, retries a busy server and lists them as CV only", async () => {
+    signedIn();
+    window.location.hash = "#/hr/candidates/job_1";
+    render(<App />);
+    await screen.findByText("Mona Hassan");
+    fireEvent.click(screen.getByRole("button", { name: /upload cvs/i }));
+    const dialog = screen.getByRole("dialog", { name: /upload cvs for backend engineer/i });
+    const files = ["ali.pdf", "busy.pdf", "nomail.pdf", "same.pdf", "scan.png", "huda.docx", "omar.txt"].map((n) => new File(["cv"], n))
+      .concat(new File(["x"], "virus.exe"));
+    fireEvent.change(within(dialog).getByLabelText(/choose cv files/i), { target: { files } });
+    expect(within(dialog).getByText(/use pdf, word, text or a photo/i)).toBeInTheDocument();
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: /score 7 cvs/i })); });
+    await within(dialog).findByText(/6 added, 2 not added/i, {}, { timeout: 4000 });
+    expect(server.maxInFlight).toBeLessThanOrEqual(3);
+    expect(server.maxInFlight).toBeGreaterThan(1);
+    expect(callsTo("/api/jobs/job_1/cvs", "POST").length).toBe(8); // 7 files + one retry after "busy"
+    expect(within(dialog).getByText(/this person is already a candidate for this role/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: /^done$/i }));
+    await waitFor(() => expect(screen.getAllByRole("row").length).toBe(8));
+    expect(screen.getByText("Uploaded busy")).toBeInTheDocument();
+    expect(screen.getAllByText("CV only").length).toBe(6);
+    fireEvent.click(screen.getByText("Uploaded nomail"));
+    const drawer = screen.getByRole("dialog", { name: /candidate/i });
+    expect(within(drawer).getByText(/no email found in the cv/i)).toBeInTheDocument();
+    expect(within(drawer).queryByText(/no-email\.invalid/)).not.toBeInTheDocument();
+    expect(within(drawer).getByText(/scored from the cv only/i)).toBeInTheDocument();
+    expect(within(drawer).getByText("Not yet")).toBeInTheDocument();
+  });
+
+  test("in the demo, uploaded CVs are scored for real and kept in this browser, without repeats", async () => {
+    window.location.hash = "#/login";
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /explore the demo workspace/i }));
+    await screen.findByRole("heading", { level: 1, name: "Overview" });
+    await go("#/hr/candidates/seed_backend_developer_riyadh");
+    fireEvent.click(screen.getByRole("button", { name: /upload cvs/i }));
+    const dialog = screen.getByRole("dialog", { name: /upload cvs for/i });
+    expect(within(dialog).getByText(/kept only in this browser/i)).toBeInTheDocument();
+    // the stand-in AI's text has no email, so the second file can't be told apart; give it one
+    server.uploadText = "Jane Tester\njane.tester@example.com\nPython, FastAPI, PostgreSQL.";
+    const files = [new File(["cv"], "jane_tester_cv.pdf"), new File(["cv"], "jane_again.pdf")];
+    fireEvent.change(within(dialog).getByLabelText(/choose cv files/i), { target: { files } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: /score 2 cvs/i })); });
+    await within(dialog).findByText(/1 added, 1 not added/i);
+    expect(within(dialog).getByText(/already a candidate for this role/i)).toBeInTheDocument();
+    expect(callsTo("/upload_resume", "POST").length).toBe(2);
+    expect(callsTo("/api/jobs/").length).toBe(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: /^done$/i }));
+    const saved = JSON.parse(localStorage.getItem("ai_hiring_applications_v2"));
+    const added = saved.filter((a) => a.ats?.source === "upload");
+    expect(added).toHaveLength(1);
+    expect(added[0].candidateEmail).toBe("jane.tester@example.com");
+    expect(screen.getByText("CV only")).toBeInTheDocument();
+  });
+
+  test("the interview is told about the CV's gaps, missing must-haves first", async () => {
+    server.uploadAts = { ...ATS, must_have_missing: ["Docker"], requirements: [...ATS.requirements, { requirement: "Docker", met: "no", mustHave: true }] };
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    await uploadCv();
+    fireEvent.click(screen.getByRole("button", { name: /start interview/i }));
+    await screen.findByText(/question 1:/i);
+    const start = FakeWebSocket.instances[0].sent.find((m) => m.type === "start_interview");
+    expect(start.data.focusAreas).toEqual(["Docker", "Kubernetes", "No Kubernetes"]);
+  });
+
+  test("applicants can send a photo of their CV", async () => {
+    window.location.hash = "#/c/demo/jobs/seed_backend_developer_riyadh/apply";
+    render(<App />);
+    await fillDetails();
+    expect(screen.getByTestId("resume-input").getAttribute("accept")).toMatch(/\.png.*\.jpg/);
+    fireEvent.change(screen.getByTestId("resume-input"), { target: { files: [new File(["img"], "cv-photo.jpg", { type: "image/jpeg" })] } });
+    fireEvent.click(screen.getByRole("button", { name: /^continue/i }));
+    await screen.findByRole("heading", { name: /before you start the interview/i });
+    expect(callsTo("/upload_resume", "POST").length).toBe(1);
+  });
+
+  test("the key requirements editor is in Arabic too", async () => {
+    localStorage.setItem("recrify_ui_lang", "ar");
+    signedIn();
+    window.location.hash = "#/hr/jobs/new";
+    render(<App />);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("المتطلبات الرئيسية")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "إضافة متطلب" }));
+    expect(within(dialog).getByLabelText("المتطلب 1")).toBeInTheDocument();
+    expect(within(dialog).getByRole("option", { name: "مهم جدًا (×3)" })).toBeInTheDocument();
+  });
+});

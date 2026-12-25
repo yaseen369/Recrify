@@ -103,3 +103,21 @@ export function initials(name) {
     .map((p) => p[0]?.toUpperCase() || "")
     .join("") || "?";
 }
+
+// A CV added without an email address is saved with a placeholder; show nothing for it.
+export function realEmail(app) {
+  const e = String(app?.candidateEmail || "");
+  return /@no-email\.invalid$/i.test(e) ? "" : e;
+}
+
+// Questions to ask a candidate: the AI's suggestions, or ones built from the requirements they don't show.
+export function questionsFor(app) {
+  const ats = app?.ats || {};
+  const fromAi = Array.isArray(ats.interview_questions) ? ats.interview_questions.filter(Boolean).map(String) : [];
+  if (fromAi.length) return fromAi.slice(0, 5);
+  const reqs = Array.isArray(ats.requirements) ? ats.requirements : [];
+  const gaps = reqs.filter((r) => r && r.met !== "yes").sort((a, b) => Number(Boolean(b.mustHave)) - Number(Boolean(a.mustHave)));
+  return gaps.slice(0, 4).map((r) => (r.met === "partly"
+    ? t("Can you tell us more about your experience with {x}?", { x: r.requirement })
+    : t("Have you worked with {x}? Tell us about a time you did.", { x: r.requirement })));
+}

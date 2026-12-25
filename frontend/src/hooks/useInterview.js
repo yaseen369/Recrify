@@ -44,7 +44,7 @@ export function pickBrowserVoice(lang, voices) {
   return best;
 }
 
-export function useInterview({ job, language, resumeText, readAloud = true }) {
+export function useInterview({ job, language, resumeText, readAloud = true, focusAreas = [] }) {
   const [phase, setPhase] = useState("idle");
   const [interviews, setInterviews] = useState([]); // { question, answer, feedback }
   const [currentAnswer, setCurrentAnswer] = useState("");
@@ -329,8 +329,9 @@ export function useInterview({ job, language, resumeText, readAloud = true }) {
       resumeContent: resumeText || "",
       questionCount: job?.questionCount,
       voice: settingsRef.current.readAloud !== false,
+      focusAreas: (focusAreas || []).slice(0, 4),
     },
-  }), [job, resumeText]);
+  }), [job, resumeText, focusAreas]);
 
   const handleMessage = useCallback((event) => {
     let message;

@@ -4,7 +4,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LS_APPS_KEY, LS_JOBS_KEY, LS_SOURCED_KEY } from "./config";
 import { loadJson, mergeSeedRecords, saveJson, uid } from "./core";
-import { accountApi } from "./api";
+import { accountApi, addCvToRole, uploadResume } from "./api";
+import { t } from "./i18n";
 import { RETIRED_SEED_APP_IDS, SEEDED_APPLICATIONS, SEEDED_JOBS } from "../seedData";
 
 const LS_SESSION = "recrify_session_v1";
@@ -43,6 +44,8 @@ export function useDemoStore() {
 
   useEffect(() => saveJson(LS_JOBS_KEY, jobs), [jobs]);
   useEffect(() => saveJson(LS_APPS_KEY, applications), [applications]);
+  const appsRef = useRef(applications);
+  useEffect(() => { appsRef.current = applications; }, [applications]);
   useEffect(() => saveJson(LS_SOURCED_KEY, sourced), [sourced]);
 
   // One application per email per job; a new attempt replaces the old one.
@@ -73,6 +76,31 @@ export function useDemoStore() {
         ...(patch.weightResume !== undefined ? { weightInterview: 1 - patch.weightResume } : {}),
         updatedAt: new Date().toISOString(), userEdited: true,
       } : j)));
+    },
+    // A CV added from the workspace (scored in this browser's demo, no interview yet).
+    addApplication(record) {
+      setApplications((prev) => [record, ...prev]);
+      return record;
+    },
+    async scoreCv(job, file, language) {
+      const data = await uploadResume({ file, job, language });
+      const ev = data.evaluation || {};
+      const text = data.extracted_resume_text || "";
+      const { email, phone } = contactFromText(text);
+      const now = new Date().toISOString();
+      const record = {
+        id: uid("app"), publicCode: `demo${Math.random().toString(36).slice(2, 10)}`, jobId: job.id,
+        candidateName: ev.candidate_name || nameFromFile(file.name) || t("Candidate"), candidateEmail: email, candidatePhone: phone,
+        language, resumeScore: ev.match_score || 0, interviewScore: 0, finalScore: ev.match_score || 0,
+        ats: { ...ev, source: "upload", file_name: file.name }, resumeExtracted: text, interviews: [], interviewSummary: "",
+        status: "new", notes: "", createdAt: now, completedAt: now, userEdited: true,
+      };
+      if (email && appsRef.current.some((a) => a.jobId === job.id && (a.candidateEmail || "").toLowerCase() === email)) {
+        throw new Error(t("This person is already a candidate for this role."));
+      }
+      appsRef.current = [record, ...appsRef.current];
+      setApplications((prev) => [record, ...prev]);
+      return record;
     },
     async deleteJob(id) {
       setJobs((prev) => prev.filter((j) => j.id !== id));
@@ -174,6 +202,16 @@ export function useCompanyWorkspace(session, onSignedOut) {
       setState((s) => ({ ...s, jobs: s.jobs.map((j) => (j.id === id ? job : j)) }));
       return job;
     },
+    // A CV the server has just scored and saved for a role.
+    addApplication(application) {
+      setState((s) => ({ ...s, applications: [application, ...s.applications.filter((x) => x.id !== application.id)] }));
+      return application;
+    },
+    async scoreCv(job, file, language) {
+      const { application } = await addCvToRole({ token, jobId: job.id, file, language }).catch(handleError);
+      setState((s) => ({ ...s, applications: [application, ...s.applications.filter((x) => x.id !== application.id)] }));
+      return application;
+    },
     async deleteJob(id) {
       await accountApi.deleteJob(token, id).catch(handleError);
       setState((s) => ({
@@ -232,4 +270,20 @@ export function useCompanyWorkspace(session, onSignedOut) {
 export function careersUrl(slug, jobId) {
   const base = `${window.location.origin}${window.location.pathname}`;
   return `${base}#/c/${encodeURIComponent(slug)}${jobId ? `/jobs/${encodeURIComponent(jobId)}` : ""}`;
+}
+
+// Contact details and a name for a CV added without an application form.
+export function contactFromText(text) {
+  const email = ((String(text || "").match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/) || [""])[0]).replace(/\.$/, "").toLowerCase();
+  let phone = "";
+  for (const m of String(text || "").matchAll(/(?:\+|00)?\d[\d \t\-().]{7,18}\d/g)) {
+    const digits = m[0].replace(/\D/g, "");
+    if (digits.length >= 8 && digits.length <= 15 && !/^(19|20)\d{2}(19|20)\d{2}$/.test(digits)) { phone = m[0].replace(/\s+/g, " ").trim(); break; }
+  }
+  return { email, phone };
+}
+
+export function nameFromFile(name) {
+  const stem = String(name || "").replace(/\.[^.]+$/, "").replace(/\b(cv|resume|curriculum vitae)\b/gi, " ").replace(/[_\-.]+/g, " ");
+  return stem.split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(" ").slice(0, 120);
 }

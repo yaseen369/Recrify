@@ -28,11 +28,14 @@ async function readErrorDetail(res) {
 // Turns a backend problem into a sentence a person can act on.
 export function friendlyUploadError(status, detail) {
   const d = String(detail || "");
+  if (/already a candidate/i.test(d)) return t("This person is already a candidate for this role.");
   if (status === 413) return t("This file is too large. Please upload a resume under 5 MB.");
+  if (status === 429 && /lot of CVs/i.test(d)) return t("You've uploaded a lot of CVs in the last hour. Please wait a little and try the rest again.");
   if (status === 429) return t("Too many attempts from your network. Please wait a while and try again.");
   if (status === 400) {
-    if (/unsupported file type/i.test(d)) return t("Please upload your resume as a PDF, Word (.docx) or text (.txt) file.");
-    if (/could not extract text/i.test(d)) return t("We couldn't read any text in this file. If it's a scanned image, please upload a PDF or Word file with selectable text.");
+    if (/unsupported file type/i.test(d)) return t("Please upload your resume as a PDF, Word (.docx), text (.txt) file or a photo (JPG, PNG).");
+    if (/scanned CV/i.test(d)) return t("This looks like a scanned CV, and it can't be read right now. Please upload a PDF or Word file with selectable text.");
+    if (/could not extract text|no text could be found/i.test(d)) return t("We couldn't read any text in this file. Please check it's a CV and try another copy.");
     return t("This file couldn't be processed. Please try a different file.");
   }
   if (status === 503) return t("Resume analysis is temporarily unavailable. Please try again later.");
@@ -123,6 +126,7 @@ export async function uploadResume({ file, job, language }) {
   fd.append("job_role", job.title);
   fd.append("language", language);
   fd.append("job_description", job.requirements);
+  if (job.criteria && job.criteria.length) fd.append("criteria", JSON.stringify(job.criteria));
 
   let res;
   try {
@@ -137,8 +141,31 @@ export async function uploadResume({ file, job, language }) {
   return res.json();
 }
 
+// Adds one CV to a role in a company account: read, scored against the role and saved (no interview yet).
+export async function addCvToRole({ token, jobId, file, language }) {
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("language", language || "en-US");
+  let res;
+  try {
+    res = await fetch(`${API_BASE}/api/jobs/${encodeURIComponent(jobId)}/cvs`, { method: "POST", body: fd, headers: { Authorization: `Bearer ${token}` } });
+  } catch {
+    throw new ApiError(OFFLINE(), { status: 0 });
+  }
+  if (!res.ok) {
+    const detail = await readErrorDetail(res);
+    const message = res.status === 401 ? t("Please sign in again.") : res.status === 404 ? t("This role no longer exists.") : friendlyUploadError(res.status, detail);
+    throw new ApiError(message, { status: res.status, detail });
+  }
+  return res.json();
+}
+
 function filenameFrom(res, fallback) {
   const cd = res.headers.get("Content-Disposition") || res.headers.get("content-disposition");
+  const star = cd && cd.match(/filename\*=UTF-8''([^;]+)/i);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim()); } catch { /* fall back to the plain name */ }
+  }
   const m = cd && cd.match(/filename="?([^";]+)"?/);
   return (m && m[1]) || fallback;
 }

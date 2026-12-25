@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { FiPlus, FiTrash2 } from "react-icons/fi";
 import { Field, Spinner } from "../../components/ui";
 import { clamp } from "../../lib/core";
 import { jobLocation } from "../../lib/jobs";
@@ -6,13 +7,13 @@ import { jobTemplates, withLocation } from "../../lib/templates";
 import { t, useI18n } from "../../lib/i18n";
 
 export function emptyJobForm() {
-  return { title: "", location: "", requirements: "", questionCount: 4, resumeWeight: 60 };
+  return { title: "", location: "", requirements: "", questionCount: 4, resumeWeight: 60, criteria: [] };
 }
 
 export function jobToForm(job) {
   const loc = jobLocation(job);
   const body = String(job.requirements || "").replace(/^(Location|الموقع)\s*:.*\n*/i, "").trim();
-  return { title: job.title, location: loc, requirements: body, questionCount: job.questionCount || 4, resumeWeight: Math.round((job.weightResume ?? 0.6) * 100) };
+  return { title: job.title, location: loc, requirements: body, questionCount: job.questionCount || 4, resumeWeight: Math.round((job.weightResume ?? 0.6) * 100), criteria: (job.criteria || []).map((c) => ({ ...c })) };
 }
 
 export function validateJobForm(form) {
@@ -29,7 +30,84 @@ export function formToJob(form, lang) {
     requirements: withLocation(form.requirements, form.location, lang),
     questionCount: clamp(Math.round(Number(form.questionCount) || 4), 1, 20),
     weightResume: wR,
+    criteria: cleanCriteria(form.criteria),
   };
+}
+
+export const MAX_CRITERIA = 12;
+
+// Key requirements in the shape the server keeps: text, must-have, weight 1 to 3. Empty rows are dropped.
+export function cleanCriteria(rows) {
+  const seen = new Set();
+  const out = [];
+  for (const r of rows || []) {
+    const text = String(r?.text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (text.length < 2 || seen.has(text.toLowerCase())) continue;
+    seen.add(text.toLowerCase());
+    out.push({ text, mustHave: Boolean(r.mustHave), weight: Math.min(3, Math.max(1, Number(r.weight) || 1)) });
+  }
+  return out.slice(0, MAX_CRITERIA);
+}
+
+// Bullet points under a "Requirements" heading, to start the list from the description.
+export function requirementsFromText(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  const out = [];
+  let inReq = false;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/:\s*$/.test(line) && !/^[-•*]/.test(line)) {
+      inReq = /requirement|qualification|must have|skills|المتطلبات|المؤهلات|الشروط|المهارات/i.test(line);
+      continue;
+    }
+    const m = line.match(/^[-•*]\s*(.+)$/);
+    if (inReq && m) out.push(m[1].replace(/[.;]+$/, "").trim());
+  }
+  return out.slice(0, MAX_CRITERIA);
+}
+
+function CriteriaEditor({ rows, onChange, description }) {
+  const set = (i, patch) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const add = () => rows.length < MAX_CRITERIA && onChange([...rows, { text: "", mustHave: false, weight: 1 }]);
+  const fromDescription = () => {
+    const found = requirementsFromText(description);
+    const have = new Set(rows.map((r) => r.text.trim().toLowerCase()));
+    const next = [...rows.filter((r) => r.text.trim())];
+    for (const text of found) if (!have.has(text.toLowerCase()) && next.length < MAX_CRITERIA) next.push({ text, mustHave: false, weight: 1 });
+    onChange(next);
+  };
+  return (
+    <div className="criteria">
+      <div className="criteria-head">
+        <span className="field-label" id="criteria-label">{t("Key requirements")}</span>
+        <span className="small muted">{t("Optional. Recrify checks each CV against this list. A missing must-have caps the resume score at 35, and a higher weight counts more.")}</span>
+      </div>
+      {rows.length > 0 && (
+        <ul className="criteria-list" aria-labelledby="criteria-label">
+          {rows.map((r, i) => (
+            <li key={i} className="criteria-row">
+              <input className="input" dir="auto" value={r.text} maxLength={200} aria-label={t("Requirement {n}", { n: i + 1 })}
+                placeholder={t("e.g. 3+ years with Python")} onChange={(e) => set(i, { text: e.target.value })} />
+              <label className="check-inline small">
+                <input type="checkbox" checked={Boolean(r.mustHave)} onChange={(e) => set(i, { mustHave: e.target.checked })} /> {t("Must-have")}
+              </label>
+              <select className="input select-sm" value={r.weight || 1} aria-label={t("Weight of requirement {n}", { n: i + 1 })} onChange={(e) => set(i, { weight: Number(e.target.value) })}>
+                <option value={1}>{t("Normal")}</option>
+                <option value={2}>{t("Important (×2)")}</option>
+                <option value={3}>{t("Very important (×3)")}</option>
+              </select>
+              <button type="button" className="icon-btn danger" aria-label={t("Remove requirement {n}", { n: i + 1 })} onClick={() => onChange(rows.filter((_, j) => j !== i))}><FiTrash2 /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="chip-row">
+        <button type="button" className="btn btn-ghost btn-sm" onClick={add} disabled={rows.length >= MAX_CRITERIA}><FiPlus /> {t("Add a requirement")}</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={fromDescription} disabled={!requirementsFromText(description).length || rows.length >= MAX_CRITERIA}>{t("Fill from the description")}</button>
+      </div>
+    </div>
+  );
 }
 
 export default function JobForm({ initial, submitLabel, onSubmit, onCancel, showTemplates = true, compact = false }) {
@@ -97,6 +175,7 @@ export default function JobForm({ initial, submitLabel, onSubmit, onCancel, show
           placeholder={t("About the role:\nWe're looking for…\n\nResponsibilities:\n- …\n\nRequirements:\n- …")}
         />
       </Field>
+      <CriteriaEditor rows={form.criteria || []} description={form.requirements} onChange={(criteria) => setForm((p) => ({ ...p, criteria }))} />
       <details className="advanced" open={!compact}>
         <summary>{t("Interview and scoring")}</summary>
         <div className="grid-2">

@@ -18,7 +18,7 @@ import InterviewRoom from "./InterviewRoom";
 import NotFound from "./NotFound";
 
 const MAX_MB = 5;
-const ACCEPTED = ["pdf", "docx", "txt"];
+const ACCEPTED = ["pdf", "docx", "txt", "png", "jpg", "jpeg", "webp"];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function fileExt(name) {
@@ -92,7 +92,13 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
   const fileInputRef = useRef(null);
   const savedRef = useRef(false);
 
-  const interview = useInterview({ job, language: candidate.language, resumeText, readAloud });
+  // Gaps in the CV (missing must-haves first) that the interview checks.
+  const focusAreas = useMemo(() => {
+    const a = ats || {};
+    const list = [...(a.must_have_missing || []), ...(a.requirements || []).filter((r) => r && r.met === "no").map((r) => r.requirement), ...(a.weaknesses || [])];
+    return Array.from(new Set(list.filter(Boolean).map(String))).slice(0, 4);
+  }, [ats]);
+  const interview = useInterview({ job, language: candidate.language, resumeText, readAloud, focusAreas });
 
   const errors = useMemo(() => ({
     fullName: candidate.fullName.trim().length < 2 ? t("Please enter your full name.") : "",
@@ -160,7 +166,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
     setUploadError(null);
     if (!f) return;
     if (!ACCEPTED.includes(fileExt(f.name))) {
-      setFileError(t("Please choose a PDF, Word (.docx) or text (.txt) file."));
+      setFileError(t("Please choose a PDF, Word (.docx), text (.txt) file or a photo of your CV (JPG, PNG)."));
       return;
     }
     if (f.size > MAX_MB * 1024 * 1024) {
@@ -314,7 +320,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
         {step === 1 && (
           <div className="card form-card">
             <h2>{t("Upload your resume")}</h2>
-            <p className="muted">{t("We'll compare it with the role's requirements. PDF, Word (.docx) or text, up to {max} MB.", { max: MAX_MB })}</p>
+            <p className="muted">{t("We'll compare it with the role's requirements. PDF, Word (.docx), text or a clear photo, up to {max} MB.", { max: MAX_MB })}</p>
 
             {!file ? (
               <div
@@ -349,7 +355,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".pdf,.docx,.txt"
+              accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp"
               className="visually-hidden"
               aria-label={t("Resume file")}
               data-testid="resume-input"

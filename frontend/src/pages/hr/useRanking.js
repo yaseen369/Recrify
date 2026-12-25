@@ -11,11 +11,17 @@ export function interviewScoreOf(app, job) {
   return safeInterviewScoreFromAnswers(qas) ?? scoreFromInterview(qas, questionLimitFromJob(job));
 }
 
+export function isCvOnly(app) {
+  return app?.ats?.source === "upload" && ensureArray(app.interviews).length === 0;
+}
+
 export function rankApplications(applications, job) {
   if (!job) return [];
   return applications
     .filter((a) => a.jobId === job.id)
     .map((a) => {
+      // A CV added by the company has no interview yet: it's ranked on its resume score alone.
+      if (isCvOnly(a)) return { ...a, status: a.status || "new", cvOnly: true, computedInterviewScore: 0, computedFinalScore: clamp(Math.round(Number(a.resumeScore) || 0), 0, 100) };
       const computedInterviewScore = interviewScoreOf(a, job);
       const computedFinalScore = computeFinalScore(a.resumeScore, computedInterviewScore, { weightResume: job.weightResume, weightInterview: 1 - job.weightResume });
       return { ...a, status: a.status || "new", computedInterviewScore, computedFinalScore: computedFinalScore ?? a.finalScore ?? 0 };
