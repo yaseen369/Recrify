@@ -1,6 +1,6 @@
 import json, os, re
 from fastapi import FastAPI, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, JSONResponse
 app = FastAPI()
 CALLS = []; TTS = []; QN = {"n": 0}; MODE = {"mode": "", "n": 0}; SEEN = []
 REPEAT = os.getenv("MOCK_REPEAT") == "1"
@@ -84,3 +84,20 @@ def seen(): return {"seen": SEEN}
 def calls(): return {"calls": CALLS, "tts": TTS}
 @app.post("/reset")
 def reset(): CALLS.clear(); TTS.clear(); QN["n"] = 0; return {}
+
+
+# Stand-in for Brevo's email API: keeps every email so tests can read the reset link.
+MAIL = []
+
+
+@app.post("/v3/smtp/email")
+async def brevo_send(request: Request):
+    if request.headers.get("api-key") != "test-brevo-key":
+        return JSONResponse({"code": "unauthorized"}, status_code=401)
+    MAIL.append(await request.json())
+    return JSONResponse({"messageId": f"<m{len(MAIL)}@test>"}, status_code=201)
+
+
+@app.get("/mail")
+def brevo_mail():
+    return MAIL

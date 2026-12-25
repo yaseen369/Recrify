@@ -26,6 +26,7 @@ import hashlib
 import unicodedata
 
 from security import AUTH_SECRET_SET, RateLimiter, client_ip, sign
+import mailer
 import store
 from accounts import router as accounts_router, text_hash
 
@@ -404,6 +405,7 @@ async def health():
         "natural_voice": TTS_ENABLED,
         "natural_voice_model": TTS_MODEL if TTS_ENABLED else None,
         "admin_inbox": len((os.getenv("ADMIN_TOKEN") or "").strip()) >= 16,
+        "password_reset_email": mailer.configured(),
     }
 
 

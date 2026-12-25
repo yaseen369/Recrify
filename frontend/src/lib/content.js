@@ -88,6 +88,7 @@ const FAQ = {
       { q: "Can I apply again for the same role?", a: "Each email can apply once to a role. If something went wrong, contact the company from the Contact page and give your reference code." },
       { q: "How do I delete my data?", a: "Candidates: open Check an application, enter your reference, press Delete my application and type the email you applied with. Companies: in the workspace, open Settings and use Delete account, which removes your company, roles and candidates." },
       { q: "How do I sign out or use another account?", a: "In the workspace, open the menu with your company's name at the top right and choose Sign out or Switch account." },
+      { q: "I forgot my password. What do I do?", a: "On the sign-in page, choose Forgot your password? and enter the email you signed up with. We email you a link to set a new password. It works once and expires after 30 minutes." },
       { q: "What's the demo workspace?", a: "A sample company with made-up roles and candidates, so you can see how hiring works. It keeps everything in your browser only. Leave it any time, or create a real company account." },
       { q: "Does Recrify work on a phone?", a: "Yes. Every page works on phones, tablets and computers." },
     ],
@@ -107,6 +108,7 @@ const FAQ = {
       { q: "هل يمكنني التقديم مرة أخرى على الوظيفة نفسها؟", a: "يمكن لكل بريد إلكتروني التقديم مرة واحدة على الوظيفة. وإن حدث خطأ فراسل الشركة من صفحة «تواصل معنا» واذكر رمزك المرجعي." },
       { q: "كيف أحذف بياناتي؟", a: "المرشحون: افتح «تابع طلبك» واكتب رمزك المرجعي ثم اضغط «احذف طلبي» واكتب البريد الإلكتروني الذي قدّمت به. الشركات: افتح «الإعدادات» في مساحة العمل واستخدم «حذف الحساب»، فيُحذف حساب شركتك ووظائفها ومرشحوها." },
       { q: "كيف أسجّل الخروج أو أستخدم حساباً آخر؟", a: "في مساحة العمل افتح القائمة التي تحمل اسم شركتك في الأعلى واختر «تسجيل الخروج» أو «تبديل الحساب»." },
+      { q: "نسيت كلمة المرور، ماذا أفعل؟", a: "في صفحة تسجيل الدخول اختر «نسيت كلمة المرور؟» وأدخل البريد الإلكتروني الذي سجّلت به. سنرسل لك رابطاً لتعيين كلمة مرور جديدة، يعمل مرة واحدة وينتهي بعد 30 دقيقة." },
       { q: "ما مساحة العمل التجريبية؟", a: "شركة نموذجية بوظائف ومرشحين غير حقيقيين لترى كيف يعمل التوظيف. تحفظ كل شيء في متصفحك فقط. يمكنك الخروج منها في أي وقت أو إنشاء حساب شركة حقيقي." },
       { q: "هل يعمل Recrify على الهاتف؟", a: "نعم. كل الصفحات تعمل على الهواتف والأجهزة اللوحية والحواسيب." },
     ],
@@ -128,6 +130,7 @@ const PRIVACY = {
       { h: "If you create a company account", list: [
         "Your company's name, the email you sign in with, and any details you add (about, website, default language).",
         "Your password is never stored as written. We keep only a salted hash of it (PBKDF2).",
+        "If you ask to reset your password, your email address goes to Brevo, the service that delivers the reset email.",
         "The roles you post, your decisions and notes on candidates, and messages sent to your company.",
       ] },
       { h: "If you send us a message", p: ["Your name, email, the message and any reference you add. Messages about a company go to that company's inbox; others go to the Recrify team. If you choose email or WhatsApp, the message is sent from your own mail app or WhatsApp, so that service also handles it, and a copy is saved with us."] },
@@ -163,6 +166,7 @@ const PRIVACY = {
       { h: "إذا أنشأت حساب شركة", list: [
         "اسم شركتك والبريد الذي تسجّل الدخول به وأي تفاصيل تضيفها (النبذة والموقع واللغة الافتراضية).",
         "لا تُحفظ كلمة المرور كما كتبتها أبداً، بل نحفظ بصمة مشفّرة منها فقط (PBKDF2 مع قيمة عشوائية).",
+        "إذا طلبت إعادة تعيين كلمة المرور، يُرسَل بريدك الإلكتروني إلى Brevo، وهي الخدمة التي توصل رسالة إعادة التعيين.",
         "الوظائف التي تنشرها، وقراراتك وملاحظاتك عن المرشحين، والرسائل المرسلة إلى شركتك.",
       ] },
       { h: "إذا راسلتنا", p: ["اسمك وبريدك ورسالتك وأي رقم مرجعي تضيفه. الرسائل المتعلقة بشركة تصل إلى بريد تلك الشركة، والباقي يصل إلى فريق Recrify. وإذا اخترت البريد الإلكتروني أو واتساب فإن الرسالة تُرسل من تطبيق البريد أو واتساب لديك، فتتعامل معها تلك الخدمة أيضاً، وتُحفظ نسخة منها لدينا."] },

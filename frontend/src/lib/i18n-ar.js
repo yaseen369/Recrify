@@ -689,7 +689,28 @@ const AR = {
   "Your resume text, interview answers and scores are gone, and the company can no longer see them.": "حُذف نص سيرتك الذاتية وإجاباتك ودرجاتك، ولم يعد بإمكان الشركة رؤيتها.",
   "You can also delete your application there whenever you like.": "ويمكنك أيضاً حذف طلبك من هناك متى شئت.",
   "View": "عرض",
-  "Edit": "تعديل"
+  "Edit": "تعديل",
+  "Forgot your password?": "نسيت كلمة المرور؟",
+  "Reset your password": "إعادة تعيين كلمة المرور",
+  "Enter the email you signed up with, and we'll send you a link to set a new password.": "أدخل البريد الإلكتروني الذي سجّلت به، وسنرسل لك رابطاً لتعيين كلمة مرور جديدة.",
+  "Enter the email you signed up with.": "أدخل البريد الإلكتروني الذي سجّلت به.",
+  "Back to sign in": "العودة إلى تسجيل الدخول",
+  "Check your email": "تحقق من بريدك الإلكتروني",
+  "If an account uses {email}, a link to set a new password is on its way. It works once and expires in 30 minutes.": "إذا كان هناك حساب يستخدم {email}، فرابط تعيين كلمة مرور جديدة في طريقه إليك. يعمل الرابط مرة واحدة وينتهي بعد 30 دقيقة.",
+  "Nothing after a few minutes? Check your spam folder, or try again.": "لم يصل شيء بعد بضع دقائق؟ تحقق من مجلد الرسائل غير المرغوب فيها، أو حاول مرة أخرى.",
+  "Send another link": "إرسال رابط آخر",
+  "Send reset link": "إرسال رابط إعادة التعيين",
+  "Password reset by email isn't set up yet. Please contact us and we'll help you get back in.": "إعادة تعيين كلمة المرور عبر البريد الإلكتروني غير مفعّلة بعد. يُرجى التواصل معنا وسنساعدك على الدخول إلى حسابك.",
+  "We couldn't send the email just now. Please try again in a few minutes.": "تعذّر إرسال البريد الإلكتروني الآن. يُرجى المحاولة مرة أخرى بعد بضع دقائق.",
+  "This reset link has expired or was already used. Please ask for a new one.": "انتهت صلاحية رابط إعادة التعيين أو سبق استخدامه. يُرجى طلب رابط جديد.",
+  "Set a new password": "تعيين كلمة مرور جديدة",
+  "Choose a new password for your company account. You'll be signed in right after.": "اختر كلمة مرور جديدة لحساب شركتك. سيتم تسجيل دخولك مباشرة بعد ذلك.",
+  "This link has expired or was already used": "انتهت صلاحية هذا الرابط أو سبق استخدامه",
+  "Reset links work once and expire after 30 minutes.": "تعمل روابط إعادة التعيين مرة واحدة وتنتهي بعد 30 دقيقة.",
+  "Send a new link": "إرسال رابط جديد",
+  "Repeat the new password": "أعد كتابة كلمة المرور الجديدة",
+  "The two passwords don't match.": "كلمتا المرور غير متطابقتين.",
+  "Save and sign in": "حفظ وتسجيل الدخول"
 };
 
 export default AR;

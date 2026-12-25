@@ -17,9 +17,15 @@ python compat_test.py <silent.webm>
 # with ADMIN_TOKEN=admin-key-0123456789abcdef set on a fresh server:
 python messages_test.py http://127.0.0.1:8102
 SERVER_LOG=../server.log python json_test.py http://127.0.0.1:8102 http://127.0.0.1:8101 <cv.pdf>
+# with BREVO_API_KEY=test-brevo-key MAIL_FROM_EMAIL=noreply@example.com BREVO_API_URL=http://127.0.0.1:8101/v3/smtp/email
+# and ALLOWED_ORIGINS=http://localhost:8200 set on the server:
+python reset_test.py http://127.0.0.1:8102 http://127.0.0.1:8101
+# on a server without those email settings:
+python reset_test.py http://127.0.0.1:8102 http://127.0.0.1:8101 nomail
 ```
 
 `api_test.py` needs a short silent `.webm` recording and a small PDF resume as its last two arguments.
 Set `DATABASE_URL` instead of `SQLITE_PATH` to run the same checks against PostgreSQL.
 `json_test.py` makes the stand-in AI send badly formed replies (wrapped in text, cut off, Arabic, refused JSON mode, a model that keeps failing) and checks that the resume review still comes back or fails with a clear message.
+`reset_test.py` covers Forgot password: the email (sent to the stand-in email service), where its link points, the 30-minute one-time link, and that old sign-ins stop working after a reset.
 `messages_test.py` covers the Contact, complaint and feedback messages: who receives each one, the company inbox, the admin inbox and its key, spam and rate limits.

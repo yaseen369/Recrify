@@ -141,7 +141,7 @@ export function LoginPage({ onSignedIn, onTryDemo, notice }) {
           <input id="li-email" className="input ltr" type="email" autoComplete="email" inputMode="email" autoFocus value={form.email}
             onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))} />
         </Field>
-        <Field label={t("Password")} htmlFor="li-password">
+        <Field label={t("Password")} htmlFor="li-password" hint={<a className="link" href="#/forgot">{t("Forgot your password?")}</a>}>
           <input id="li-password" className="input ltr" type="password" autoComplete="current-password" value={form.password}
             onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))} />
         </Field>
@@ -150,6 +150,124 @@ export function LoginPage({ onSignedIn, onTryDemo, notice }) {
           {busy ? <Spinner /> : <>{t("Sign in")} <FiArrowRight className="flip-rtl" /></>}
         </button>
       </form>
+    </AuthShell>
+  );
+}
+
+export function ForgotPasswordPage() {
+  const { lang } = useI18n();
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [sentTo, setSentTo] = useState("");
+
+  async function submit(e) {
+    e.preventDefault();
+    const value = email.trim();
+    if (!EMAIL_RE.test(value)) {
+      setError(t("Enter the email you signed up with."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await accountApi.forgotPassword({ email: value, language: lang });
+      setSentTo(value);
+    } catch (err) {
+      if (err.status === 503) setError(t("Password reset by email isn't set up yet. Please contact us and we'll help you get back in."));
+      else if (err.status === 502) setError(t("We couldn't send the email just now. Please try again in a few minutes."));
+      else setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AuthShell
+      title={t("Reset your password")}
+      subtitle={sentTo ? "" : t("Enter the email you signed up with, and we'll send you a link to set a new password.")}
+      footer={<a className="back-link center" href="#/login"><FiArrowLeft className="flip-rtl" /> {t("Back to sign in")}</a>}
+    >
+      {sentTo ? (
+        <div className="alert alert-neutral" role="status">
+          <p><strong>{t("Check your email")}</strong></p>
+          <p>{t("If an account uses {email}, a link to set a new password is on its way. It works once and expires in 30 minutes.", { email: sentTo })}</p>
+          <p className="small muted">{t("Nothing after a few minutes? Check your spam folder, or try again.")}</p>
+          <button type="button" className="link-btn" onClick={() => setSentTo("")}>{t("Send another link")}</button>
+        </div>
+      ) : (
+        <form onSubmit={submit} noValidate>
+          <Field label={t("Email")} htmlFor="fp-email">
+            <input id="fp-email" className="input ltr" type="email" autoComplete="email" inputMode="email" autoFocus value={email}
+              onChange={(e) => setEmail(e.target.value)} />
+          </Field>
+          {error && <div className="alert alert-error compact" role="alert"><FiAlertCircle aria-hidden="true" /> {error}</div>}
+          <button className="btn btn-primary btn-block btn-lg" type="submit" disabled={busy}>
+            {busy ? <Spinner /> : <>{t("Send reset link")} <FiArrowRight className="flip-rtl" /></>}
+          </button>
+        </form>
+      )}
+    </AuthShell>
+  );
+}
+
+export function ResetPasswordPage({ token, onSignedIn }) {
+  const [form, setForm] = useState({ password: "", confirm: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [expired, setExpired] = useState(!token);
+
+  async function submit(e) {
+    e.preventDefault();
+    if (form.password.length < 8) {
+      setError(t("Use at least 8 characters."));
+      return;
+    }
+    if (form.password !== form.confirm) {
+      setError(t("The two passwords don't match."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const res = await accountApi.resetPassword({ token, password: form.password });
+      onSignedIn({ kind: "company", token: res.token, company: res.company }, "/hr");
+    } catch (err) {
+      if (err.status === 400 && /expired|already used/i.test(err.detail || "")) setExpired(true);
+      else setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AuthShell
+      title={t("Set a new password")}
+      subtitle={expired ? "" : t("Choose a new password for your company account. You'll be signed in right after.")}
+      footer={<a className="back-link center" href="#/login"><FiArrowLeft className="flip-rtl" /> {t("Back to sign in")}</a>}
+    >
+      {expired ? (
+        <div className="alert alert-neutral" role="status">
+          <p><strong>{t("This link has expired or was already used")}</strong></p>
+          <p>{t("Reset links work once and expire after 30 minutes.")}</p>
+          <a className="btn btn-primary" href="#/forgot">{t("Send a new link")}</a>
+        </div>
+      ) : (
+        <form onSubmit={submit} noValidate>
+          <Field label={t("New password")} htmlFor="rp-password" hint={t("At least 8 characters.")}>
+            <input id="rp-password" className="input ltr" type="password" autoComplete="new-password" autoFocus value={form.password}
+              onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))} />
+          </Field>
+          <Field label={t("Repeat the new password")} htmlFor="rp-confirm">
+            <input id="rp-confirm" className="input ltr" type="password" autoComplete="new-password" value={form.confirm}
+              onChange={(e) => setForm((p) => ({ ...p, confirm: e.target.value }))} />
+          </Field>
+          {error && <div className="alert alert-error compact" role="alert"><FiAlertCircle aria-hidden="true" /> {error}</div>}
+          <button className="btn btn-primary btn-block btn-lg" type="submit" disabled={busy}>
+            {busy ? <Spinner /> : <>{t("Save and sign in")} <FiArrowRight className="flip-rtl" /></>}
+          </button>
+        </form>
+      )}
     </AuthShell>
   );
 }

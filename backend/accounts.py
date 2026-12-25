@@ -8,6 +8,7 @@ import unicodedata
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
+import mailer
 import store
 from security import RateLimiter, client_ip, hash_password, sign, unsign, verify_password
 
@@ -24,6 +25,10 @@ apply_limiter = RateLimiter(10, 3600)
 status_limiter = RateLimiter(60, 600)
 message_limiter = RateLimiter(5, 3600)
 admin_limiter = RateLimiter(10, 900)
+forgot_ip_limiter = RateLimiter(5, 3600)
+forgot_email_limiter = RateLimiter(3, 3600)
+reset_limiter = RateLimiter(20, 3600)
+RESET_TTL = 30 * 60
 
 
 def text_hash(text: str) -> str:
@@ -70,6 +75,16 @@ class SignupBody(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(min_length=8, max_length=200)
     language: str = "en-US"
+
+
+class ForgotBody(BaseModel):
+    email: str = Field(max_length=254)
+    language: str = "en"
+
+
+class ResetBody(BaseModel):
+    token: str = Field(max_length=2000)
+    password: str = Field(min_length=8, max_length=200)
 
 
 class LoginBody(BaseModel):
@@ -170,6 +185,92 @@ def login(body: LoginBody, request: Request):
     row = store.get_company_by_email(email) if email else None
     if not row or not verify_password(body.password, row["password_hash"]):
         raise HTTPException(status_code=401, detail="That email and password don't match an account.")
+    return {"token": _session_for(row), "company": store.company_private(row)}
+
+
+# ---------- password reset ----------
+# A reset link is a signed token for one company that lasts 30 minutes. It also carries a fingerprint
+# of the current password, so it stops working as soon as the password changes (it works once).
+
+def _site_base(request: Request) -> str:
+    """Where the link in the email points. Only addresses this server already trusts are used,
+    so nobody can make the email point to their own site."""
+    default = (os.getenv("SITE_URL") or "https://recrify.pages.dev").strip().rstrip("/")
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:  # some browsers send only the page address (Referer); keep just its scheme and host
+        m = re.match(r"^(https?://[^/?#]+)", (request.headers.get("referer") or "").strip())
+        origin = m.group(1) if m else ""
+    if not origin:
+        return default
+    allowed = [default] + [o.strip().strip("\"'`").rstrip("/") for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+    if origin in allowed:
+        return origin
+    for a in allowed:  # Cloudflare Pages previews of an allowed site, e.g. https://fix.recrify.pages.dev
+        m = re.match(r"^https://([a-z0-9-]+\.pages\.dev)$", a)
+        if m and re.match(r"^https://[a-z0-9-]+\." + re.escape(m.group(1)) + r"$", origin):
+            return origin
+    return default
+
+
+def _reset_email(company, link, lang):
+    name = company["name"]
+    if lang.startswith("ar"):
+        subject = "إعادة تعيين كلمة المرور في Recrify"
+        text = (f"مرحباً،\n\nطلب أحدهم إعادة تعيين كلمة المرور لحساب {name} في Recrify.\n"
+                f"لتعيين كلمة مرور جديدة، افتح هذا الرابط خلال 30 دقيقة:\n{link}\n\n"
+                "إذا لم تطلب ذلك، فتجاهل هذه الرسالة وستبقى كلمة مرورك كما هي.\n\nRecrify")
+        html = (f'<div dir="rtl" style="font-family:Arial,sans-serif;line-height:1.6">'
+                f"<p>مرحباً،</p><p>طلب أحدهم إعادة تعيين كلمة المرور لحساب <b>{_esc(name)}</b> في Recrify.</p>"
+                f'<p><a href="{link}" style="background:#b45309;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">تعيين كلمة مرور جديدة</a></p>'
+                "<p>ينتهي الرابط بعد 30 دقيقة ويعمل مرة واحدة. إذا لم تطلب ذلك، فتجاهل هذه الرسالة وستبقى كلمة مرورك كما هي.</p><p>Recrify</p></div>")
+    else:
+        subject = "Reset your Recrify password"
+        text = (f"Hello,\n\nSomeone asked to reset the password for {name} on Recrify.\n"
+                f"To set a new password, open this link within 30 minutes:\n{link}\n\n"
+                "If this wasn't you, ignore this email and your password stays the same.\n\nRecrify")
+        html = ('<div style="font-family:Arial,sans-serif;line-height:1.6">'
+                f"<p>Hello,</p><p>Someone asked to reset the password for <b>{_esc(name)}</b> on Recrify.</p>"
+                f'<p><a href="{link}" style="background:#b45309;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Set a new password</a></p>'
+                "<p>The link works once and expires in 30 minutes. If this wasn't you, ignore this email and your password stays the same.</p><p>Recrify</p></div>")
+    return subject, html, text
+
+
+def _esc(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _pw_fingerprint(row):
+    return hashlib.sha256(row["password_hash"].encode()).hexdigest()[:12]
+
+
+@router.post("/auth/forgot")
+def forgot_password(body: ForgotBody, request: Request):
+    if not mailer.configured():
+        raise HTTPException(status_code=503, detail="Password reset by email isn't set up yet. Please contact us and we'll help you get back in.")
+    email = (body.email or "").strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    _too_many(forgot_ip_limiter, client_ip(request), "reset requests")
+    # The same answer whether or not the account exists, so this can't be used to find out who has one.
+    if forgot_email_limiter.allow(email):
+        row = store.get_company_by_email(email)
+        if row:
+            token = sign("reset", {"cid": row["id"], "pv": _pw_fingerprint(row)}, RESET_TTL)
+            link = f"{_site_base(request)}/#/reset/{token}"
+            subject, html, text = _reset_email(row, link, (body.language or "en").lower())
+            if not mailer.send(row["email"], subject, html, text):
+                raise HTTPException(status_code=502, detail="We couldn't send the email just now. Please try again in a few minutes.")
+    return {"sent": True}
+
+
+@router.post("/auth/reset")
+def reset_password(body: ResetBody, request: Request):
+    _too_many(reset_limiter, client_ip(request), "reset attempts")
+    data = unsign("reset", body.token.strip())
+    row = store.get_company(data.get("cid")) if isinstance(data, dict) else None
+    if not row or _pw_fingerprint(row) != data.get("pv"):
+        raise HTTPException(status_code=400, detail="This reset link has expired or was already used. Please ask for a new one.")
+    row = store.update_company(row["id"], password_hash=hash_password(body.password))
     return {"token": _session_for(row), "company": store.company_private(row)}
 
 

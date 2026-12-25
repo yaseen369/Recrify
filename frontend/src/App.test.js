@@ -168,6 +168,16 @@ function installFetch() {
       server.applications = [];
       return jsonResponse({ token: "TOKEN", company: { ...COMPANY, name: body.company_name } });
     }
+    if (u === "/api/auth/forgot") {
+      if (server.resetMode === "off") return jsonResponse({ detail: "Password reset by email isn't set up yet. Please contact us and we'll help you get back in." }, 503);
+      server.forgot = body;
+      return jsonResponse({ sent: true });
+    }
+    if (u === "/api/auth/reset") {
+      if (body.token !== "GOODTOKEN") return jsonResponse({ detail: "This reset link has expired or was already used. Please ask for a new one." }, 400);
+      server.resetTo = body.password;
+      return jsonResponse({ token: "TOKEN", company: COMPANY });
+    }
     if (u === "/api/auth/login") {
       if (body.password !== "goodpassword") return jsonResponse({ detail: "That email and password don't match an account." }, 401);
       return jsonResponse({ token: "TOKEN", company: COMPANY });
@@ -1295,6 +1305,57 @@ describe("account: sign out, switch account and delete data", () => {
     await go("#/");
     expect(screen.getByRole("heading", { level: 1, name: "وظائف وتوظيف" })).toBeInTheDocument();
     expect(document.querySelector("main").textContent).not.toMatch(/بالعربية والإنجليزية|بالعربية أو الإنجليزية/);
+  });
+});
+
+describe("password reset", () => {
+  test("sign-in links to Forgot password, which sends a link and says to check email", async () => {
+    window.location.hash = "#/login";
+    render(<App />);
+    const link = await screen.findByRole("link", { name: /forgot your password/i });
+    expect(link).toHaveAttribute("href", "#/forgot");
+    await go("#/forgot");
+    await screen.findByRole("heading", { name: /reset your password/i });
+    fireEvent.click(screen.getByRole("button", { name: /send reset link/i }));
+    expect(await screen.findByText(/enter the email you signed up with\./i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^email$/i), { target: { value: "hr@nile.example" } });
+    fireEvent.click(screen.getByRole("button", { name: /send reset link/i }));
+    expect(await screen.findByText(/check your email/i)).toBeInTheDocument();
+    expect(screen.getByText(/if an account uses hr@nile.example/i)).toBeInTheDocument();
+    expect(server.forgot).toEqual({ email: "hr@nile.example", language: "en" });
+  });
+
+  test("when email isn't set up on the server, it says so plainly", async () => {
+    server.resetMode = "off";
+    window.location.hash = "#/forgot";
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText(/^email$/i), { target: { value: "hr@nile.example" } });
+    fireEvent.click(screen.getByRole("button", { name: /send reset link/i }));
+    expect(await screen.findByText(/isn't set up yet/i)).toBeInTheDocument();
+  });
+
+  test("a good link sets the new password and signs in; a used link offers a new one", async () => {
+    window.location.hash = "#/reset/GOODTOKEN";
+    const first = render(<App />);
+    await screen.findByRole("heading", { name: /set a new password/i });
+    fireEvent.change(screen.getByLabelText(/^new password/i), { target: { value: "brandnew123" } });
+    fireEvent.change(screen.getByLabelText(/repeat the new password/i), { target: { value: "different1" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and sign in/i }));
+    expect(await screen.findByText(/don't match/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/repeat the new password/i), { target: { value: "brandnew123" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and sign in/i }));
+    await waitFor(() => expect(window.location.hash).toBe("#/hr"));
+    expect(server.resetTo).toBe("brandnew123");
+    expect(JSON.parse(localStorage.getItem("recrify_session_v1")).kind).toBe("company");
+    first.unmount();
+    localStorage.clear();
+    window.location.hash = "#/reset/OLDTOKEN";
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText(/^new password/i), { target: { value: "brandnew123" } });
+    fireEvent.change(screen.getByLabelText(/repeat the new password/i), { target: { value: "brandnew123" } });
+    fireEvent.click(screen.getByRole("button", { name: /save and sign in/i }));
+    expect(await screen.findByText(/expired or was already used/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /send a new link/i })).toHaveAttribute("href", "#/forgot");
   });
 });
 
