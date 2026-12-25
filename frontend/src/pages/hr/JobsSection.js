@@ -1,10 +1,11 @@
 import React, { useState } from "react";
-import { FiBriefcase, FiEdit2, FiEye, FiPause, FiPlay, FiPlus, FiTrash2, FiUsers } from "react-icons/fi";
-import { ConfirmDialog, CopyButton, EmptyState, Modal } from "../../components/ui";
+import { FiBriefcase, FiEdit2, FiEye, FiPause, FiPlay, FiPlus, FiShare2, FiTrash2, FiUsers } from "react-icons/fi";
+import { ConfirmDialog, EmptyState, Modal } from "../../components/ui";
+import ShareButtons from "../../components/ShareButtons";
 import { useToast } from "../../components/Toasts";
 import { formatDate, jobLocation } from "../../lib/jobs";
 import { careersPath } from "../../lib/router";
-import { careersUrl } from "../../lib/workspace";
+import { shareUrl } from "../../lib/workspace";
 import { t } from "../../lib/i18n";
 import JobForm, { jobToForm } from "./JobForm";
 
@@ -15,6 +16,7 @@ export default function JobsSection({ ws, company, counts, go, openNew = false }
   const [editing, setEditing] = useState(null);
   const [toDelete, setToDelete] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [sharing, setSharing] = useState(null);
 
   function closeForm() {
     setFormOpen(false);
@@ -95,7 +97,7 @@ export default function JobsSection({ ws, company, counts, go, openNew = false }
                   <td><button className="link-btn" onClick={() => go("candidates", job.id)}><FiUsers /> {counts[job.id] || 0}</button></td>
                   <td className="row-actions">
                     {/* A closed role is off the careers page, so there's no link to share or open. */}
-                    {job.status !== "closed" && <CopyButton text={careersUrl(company.slug, job.id)} label={t("Link")} className="btn btn-ghost btn-sm hide-mobile" />}
+                    {job.status !== "closed" && <button className="icon-btn" onClick={() => setSharing(job)} aria-label={t("Share {title}", { title: job.title })} title={t("Share role")}><FiShare2 /><span className="act-label">{t("Share")}</span></button>}
                     {job.status !== "closed" && <a className="icon-btn" href={`#${careersPath(company.slug, job.id)}`} target="_blank" rel="noreferrer" aria-label={t("View {title} on careers page", { title: job.title })} title={t("View on careers page")}><FiEye /><span className="act-label">{t("View")}</span></a>}
                     <button className="icon-btn" onClick={() => { setEditing(job); setFormOpen(true); }} aria-label={t("Edit {title}", { title: job.title })} title={t("Edit role")}><FiEdit2 /><span className="act-label">{t("Edit")}</span></button>
                     <button className="icon-btn" onClick={() => toggleOpen(job)} aria-label={job.status === "closed" ? t("Reopen {title}", { title: job.title }) : t("Close {title}", { title: job.title })} title={job.status === "closed" ? t("Reopen role") : t("Close role")}>
@@ -127,7 +129,18 @@ export default function JobsSection({ ws, company, counts, go, openNew = false }
           submitLabel={editing ? t("Save changes") : t("Publish role")}
           onSubmit={editing ? saveEdit : create}
           onCancel={closeForm}
+          onDraft={editing ? undefined : ws.kind === "company" ? actions.draftJob : null}
         />
+      </Modal>
+
+      <Modal open={Boolean(sharing)} onClose={() => setSharing(null)} title={t("Share {title}", { title: sharing?.title || "" })}
+        description={t("Post the role where candidates will see it. The link shows the role's title and your company name in the preview.")}>
+        {sharing && (
+          <div className="stack">
+            <input className="input ltr" readOnly value={shareUrl(company.slug, sharing.id)} aria-label={t("Role link")} />
+            <ShareButtons url={shareUrl(company.slug, sharing.id)} jobTitle={sharing.title} companyName={company.name} size="lg" />
+          </div>
+        )}
       </Modal>
 
       <ConfirmDialog

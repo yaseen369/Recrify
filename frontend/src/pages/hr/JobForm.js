@@ -1,10 +1,10 @@
 import React, { useState } from "react";
-import { FiPlus, FiTrash2 } from "react-icons/fi";
+import { FiAlertCircle, FiPlus, FiTrash2, FiZap } from "react-icons/fi";
 import { Field, Spinner } from "../../components/ui";
 import { clamp } from "../../lib/core";
 import { jobLocation } from "../../lib/jobs";
 import { jobTemplates, withLocation } from "../../lib/templates";
-import { t, useI18n } from "../../lib/i18n";
+import { interviewLangFor, t, useI18n } from "../../lib/i18n";
 
 export function emptyJobForm() {
   return { title: "", location: "", requirements: "", questionCount: 4, resumeWeight: 60, criteria: [] };
@@ -110,7 +110,66 @@ function CriteriaEditor({ rows, onChange, description }) {
   );
 }
 
-export default function JobForm({ initial, submitLabel, onSubmit, onCancel, showTemplates = true, compact = false }) {
+// Splits the AI's draft into the form's fields: a first "Location:" line goes to the location box.
+export function draftToForm(draft, form) {
+  let body = String(draft?.requirements || "").trim();
+  let location = form.location;
+  const m = body.match(/^(?:Location|الموقع)\s*:\s*(.+)\n*/i);
+  if (m) { location = location || m[1].trim(); body = body.slice(m[0].length).trim(); }
+  return { ...form, title: draft?.title || form.title, location, requirements: body, criteria: cleanCriteria(draft?.criteria || []).length ? cleanCriteria(draft.criteria) : form.criteria };
+}
+
+function JobWriter({ onDraft, form, setForm }) {
+  const { lang } = useI18n();
+  const [open, setOpen] = useState(false);
+  const [notes, setNotes] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [postLang, setPostLang] = useState(() => (interviewLangFor(lang).startsWith("ar") ? "ar" : "en"));
+  if (!open) {
+    return (
+      <div className="writer-cta">
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setOpen(true)}><FiZap aria-hidden="true" /> {t("Write it with AI")}</button>
+        <span className="small muted">{t("Give a few notes and the AI writes the post and its key requirements for you to edit.")}</span>
+      </div>
+    );
+  }
+  async function write() {
+    if (notes.trim().length < 15) { setError(t("Add a few more words about the role (at least a sentence).")); return; }
+    if (form.requirements.trim() && !window.confirm(t("Replace what's in the form with the AI's draft?"))) return;
+    setBusy(true);
+    setError("");
+    try {
+      const draft = await onDraft(notes.trim(), postLang);
+      setForm((p) => draftToForm(draft, p));
+      setOpen(false);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="writer panel-inset">
+      <Field label={t("Notes about the role")} htmlFor="writer-notes" hint={t("For example: senior accountant in Riyadh, 5 years, IFRS, SAP, Arabic and English, hybrid. The AI won't invent salary or benefits.")}>
+        <textarea id="writer-notes" className="textarea" dir="auto" rows={3} maxLength={3000} value={notes} onChange={(e) => setNotes(e.target.value)} autoFocus />
+      </Field>
+      <div className="writer-actions">
+        <label className="small muted" htmlFor="writer-lang">{t("Write it in")}</label>
+        <select id="writer-lang" className="input select-sm" value={postLang} onChange={(e) => setPostLang(e.target.value)}>
+          <option value="en">English</option>
+          <option value="ar">العربية</option>
+        </select>
+        <button type="button" className="btn btn-primary btn-sm" onClick={write} disabled={busy}>{busy ? <><Spinner /> {t("Writing…")}</> : <><FiZap aria-hidden="true" /> {t("Write the post")}</>}</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(false)} disabled={busy}>{t("Cancel")}</button>
+      </div>
+      {error && <div className="alert alert-error compact" role="alert"><FiAlertCircle aria-hidden="true" /> {error}</div>}
+      <p className="small muted">{t("Check the draft before you publish: you're responsible for what the post says.")}</p>
+    </div>
+  );
+}
+
+export default function JobForm({ initial, submitLabel, onSubmit, onCancel, showTemplates = true, compact = false, onDraft }) {
   const { lang } = useI18n();
   const [form, setForm] = useState(initial || emptyJobForm());
   const [errors, setErrors] = useState({});
@@ -141,6 +200,9 @@ export default function JobForm({ initial, submitLabel, onSubmit, onCancel, show
 
   return (
     <form onSubmit={submit} noValidate className="stack">
+      {onDraft ? <JobWriter onDraft={onDraft} form={form} setForm={setForm} /> : onDraft === null ? (
+        <div className="writer-cta"><span className="small muted"><FiZap aria-hidden="true" /> {t("In a company account, the AI can write the post from your notes.")} <a href="#/signup">{t("Create a company account")}</a></span></div>
+      ) : null}
       {showTemplates && (
         <div className="template-picker">
           <span className="small muted">{t("Start from a template")}</span>

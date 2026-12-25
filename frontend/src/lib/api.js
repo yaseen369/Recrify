@@ -94,12 +94,24 @@ export const accountApi = {
   messages: (token) => apiRequest("/api/messages", { token }),
   updateMessage: (token, id, body) => apiRequest(`/api/messages/${encodeURIComponent(id)}`, { method: "PATCH", token, body }),
   deleteMessage: (token, id) => apiRequest(`/api/messages/${encodeURIComponent(id)}`, { method: "DELETE", token }),
+  nameCheck: (name) => apiRequest(`/api/auth/name-check?name=${encodeURIComponent(name)}`),
+  verifyEmail: (body) => apiRequest("/api/auth/verify", { method: "POST", body }),
+  resendVerification: (token) => apiRequest("/api/me/verify/resend", { method: "POST", token }),
+  team: (token) => apiRequest("/api/team", { token }),
+  invite: (token, body) => apiRequest("/api/team/invite", { method: "POST", token, body }),
+  removeMember: (token, id) => apiRequest(`/api/team/${encodeURIComponent(id)}`, { method: "DELETE", token }),
+  readInvite: (inviteToken) => apiRequest(`/api/auth/invite/${encodeURIComponent(inviteToken)}`),
+  acceptInvite: (body) => apiRequest("/api/auth/accept-invite", { method: "POST", body }),
+  draftJob: (token, body) => apiRequest("/api/jobs/draft", { method: "POST", token, body }),
 };
 
 export const adminApi = {
   messages: (key) => apiRequest("/api/admin/messages", { adminKey: key }),
   updateMessage: (key, id, body) => apiRequest(`/api/admin/messages/${encodeURIComponent(id)}`, { method: "PATCH", adminKey: key, body }),
   deleteMessage: (key, id) => apiRequest(`/api/admin/messages/${encodeURIComponent(id)}`, { method: "DELETE", adminKey: key }),
+  problems: (key) => apiRequest("/api/admin/problems", { adminKey: key }),
+  clearProblems: (key) => apiRequest("/api/admin/problems", { method: "DELETE", adminKey: key }),
+  usage: (key) => apiRequest("/api/admin/usage", { adminKey: key }),
 };
 
 export const publicApi = {
@@ -110,6 +122,17 @@ export const publicApi = {
   message: (body) => apiRequest("/api/public/messages", { method: "POST", body }),
   deleteApplication: (code, body) => apiRequest(`/api/public/applications/${encodeURIComponent(code)}/delete`, { method: "POST", body }),
 };
+
+// Sends a site error to the server so the owner hears about it (a few per page, never page contents).
+let reported = 0;
+export function reportClientError(message, where) {
+  if (reported >= 5 || !message) return;
+  reported += 1;
+  try {
+    const body = JSON.stringify({ message: String(message).slice(0, 500), where: String(where || window.location.hash.split("?")[0] || "/").slice(0, 200) });
+    fetch(`${API_BASE}/api/client-errors`, { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true }).catch(() => {});
+  } catch { /* reporting must never break the page */ }
+}
 
 export async function pingBackend() {
   try {

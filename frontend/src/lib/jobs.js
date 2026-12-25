@@ -121,3 +121,11 @@ export function questionsFor(app) {
     ? t("Can you tell us more about your experience with {x}?", { x: r.requirement })
     : t("Have you worked with {x}? Tell us about a time you did.", { x: r.requirement })));
 }
+
+// The hiring stages a candidate moves through, in order. "rejected" can be picked at any point.
+export const STAGES = ["new", "shortlisted", "interview", "offer", "hired", "rejected"];
+export function stageLabel(stage) {
+  return {
+    new: t("New"), shortlisted: t("Shortlisted"), interview: t("Interview"), offer: t("Offer"), hired: t("Hired"), rejected: t("Rejected"),
+  }[stage] || t("New");
+}

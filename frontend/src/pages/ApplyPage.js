@@ -75,7 +75,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
   const { lang } = useI18n();
   const isDemo = !company || company.slug === "demo";
   const [step, setStep] = useState(0);
-  const [candidate, setCandidate] = useState(() => ({ fullName: "", email: "", phone: "", language: interviewLangFor(lang), consent: false }));
+  const [candidate, setCandidate] = useState(() => ({ fullName: "", email: "", phone: "", language: interviewLangFor(lang), consent: false, website: "" }));
   const [touched, setTouched] = useState({});
   const [file, setFile] = useState(null);
   const [fileError, setFileError] = useState("");
@@ -124,7 +124,7 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
         }
         const res = await publicApi.apply(company.slug, job.id, {
           name: candidate.fullName.trim(), email: candidate.email.trim(), phone: candidate.phone.trim(),
-          language: candidate.language, consent: candidate.consent,
+          language: candidate.language, consent: candidate.consent, website: candidate.website,
           resumeToken, interviewToken: interview.result.token,
         });
         setSubmitted({ publicCode: res.publicCode });
@@ -298,6 +298,10 @@ export default function ApplyPage({ company, job, onSubmitDemo }) {
                 {LANGUAGES.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
               </select>
             </Field>
+            <div className="hp-field" aria-hidden="true">
+              <label htmlFor="ap-website">Website</label>
+              <input id="ap-website" tabIndex={-1} autoComplete="off" value={candidate.website} onChange={(e) => setCandidate((p) => ({ ...p, website: e.target.value }))} />
+            </div>
             <div className={`field ${touched.consent && errors.consent ? "has-error" : ""}`}>
               <label className="check-row">
                 <input

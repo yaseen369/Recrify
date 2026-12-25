@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
-import { FiAlertCircle, FiBarChart2, FiBriefcase, FiExternalLink, FiGrid, FiHelpCircle, FiInbox, FiLogOut, FiMenu, FiRefreshCw, FiSearch, FiSettings, FiX } from "react-icons/fi";
+import { FiAlertCircle, FiAlertTriangle, FiBarChart2, FiBriefcase, FiExternalLink, FiGrid, FiHelpCircle, FiInbox, FiLogOut, FiMenu, FiRefreshCw, FiSearch, FiSettings, FiX } from "react-icons/fi";
 import { Logo, Spinner } from "../../components/ui";
+import { useToast } from "../../components/Toasts";
 import { LanguageSwitch } from "../../components/SiteLayout";
 import { navigate, careersPath } from "../../lib/router";
 import { t } from "../../lib/i18n";
@@ -20,6 +21,23 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
   const company = ws.company || session?.company || {};
   const isDemo = session?.kind === "demo";
   const [menuOpen, setMenuOpen] = useState(false);
+  const toast = useToast();
+  const [resending, setResending] = useState(false);
+  const isOwner = (company.you?.kind || "owner") === "owner";
+  const needsConfirm = !isDemo && company.emailVerified === false;
+  async function resend() {
+    setResending(true);
+    try {
+      const r = await ws.actions.resendVerification();
+      if (r.verified) toast.success(t("Your email is already confirmed."));
+      else if (r.sent) toast.success(t("We sent a new link to {email}.", { email: company.email }));
+      else toast.error(t("The email couldn't be sent right now. Please try again later."));
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setResending(false);
+    }
+  }
   const section = NAV_KEYS.includes(route.section) ? route.section : "overview";
   const selectedJob = useMemo(() => jobs.find((j) => j.id === route.jobId) || jobs[0] || null, [jobs, route.jobId]);
   const selectJob = (jobId) => navigate(`/hr/${section}/${encodeURIComponent(jobId)}`);
@@ -105,6 +123,14 @@ export default function HrApp({ route, ws, session, onSessionChange, onSignOut }
           </div>
         </header>
         <div className="hr-content">
+          {needsConfirm && (
+            <div className="verify-banner" role="status">
+              <span><FiAlertTriangle aria-hidden="true" /> {isOwner
+                ? t("Confirm your email: we sent a link to {email}. Until then, your roles don't show to applicants.", { email: company.email })
+                : t("The account owner still needs to confirm their email. Until then, roles don't show to applicants.")}</span>
+              {isOwner && <button className="btn btn-secondary btn-sm" onClick={resend} disabled={resending}>{resending ? <Spinner /> : t("Send the link again")}</button>}
+            </div>
+          )}
           <div className="hr-back"><BackButton fallback={section === "overview" ? "/" : section === "jobs" && route.jobId ? "/hr/jobs" : "/hr"} /></div>
           {content}
         </div>

@@ -7,6 +7,8 @@
 //   #/status/:code             a candidate checks where their application stands
 //   #/signup, #/login          company accounts
 //   #/forgot, #/reset/:token   ask for a password reset email, and set a new password from its link
+//   #/verify/:token            confirm a company's email (link from the sign-up email)
+//   #/join/:token              accept a team invite
 //   #/help #/faq #/about #/privacy #/terms   information pages
 //   #/contact?company=&kind=&ref=           questions, complaints (#/complaints) and feedback
 //   #/admin                    Recrify's own inbox (needs the server's admin key)
@@ -39,6 +41,8 @@ export function parseRoute(hash) {
   if (a === "login") return { name: "login" };
   if (a === "forgot") return { name: "forgot" };
   if (a === "reset") return { name: "reset", token: parts.slice(1).join("/") };
+  if (a === "verify") return { name: "verify", token: parts.slice(1).join("/") };
+  if (a === "join") return { name: "join", token: parts.slice(1).join("/") };
   if (a === "hr" && b === "login") return { name: "login" };
   if (a === "hr" && b === "welcome") return { name: "welcome" };
   if (a === "hr") return { name: "hr", section: b || "overview", jobId: c || "" };

@@ -1,8 +1,9 @@
 import React, { useState } from "react";
-import { FiArrowRight, FiCheckCircle, FiMessageCircle } from "react-icons/fi";
+import { FiAlertTriangle, FiArrowRight, FiCheckCircle } from "react-icons/fi";
 import { CopyButton, Logo, Stepper } from "../components/ui";
 import { LanguageSwitch } from "../components/SiteLayout";
-import { careersUrl } from "../lib/workspace";
+import { careersUrl, shareUrl } from "../lib/workspace";
+import ShareButtons from "../components/ShareButtons";
 import { navigate } from "../lib/router";
 import { t } from "../lib/i18n";
 import JobForm from "./hr/JobForm";
@@ -12,7 +13,7 @@ export default function WelcomePage({ ws, company }) {
   const [step, setStep] = useState(ws.jobs.length ? 1 : 0);
   const [job, setJob] = useState(ws.jobs[0] || null);
   const url = careersUrl(company.slug, job?.id);
-  const wa = `https://wa.me/?text=${encodeURIComponent(`${t("We're hiring at {company}. See our open roles and apply:", { company: company.name })} ${url}`)}`;
+  const share = job ? shareUrl(company.slug, job.id) : url;
 
   return (
     <div className="welcome-shell">
@@ -33,6 +34,7 @@ export default function WelcomePage({ ws, company }) {
             <JobForm
               compact
               submitLabel={t("Publish role")}
+              onDraft={ws.actions.draftJob}
               onSubmit={async (fields) => {
                 const created = await ws.actions.createJob(fields);
                 setJob(created);
@@ -52,8 +54,11 @@ export default function WelcomePage({ ws, company }) {
               <input className="input ltr" readOnly value={url} aria-label={t("Careers page link")} />
               <CopyButton text={url} label={t("Copy link")} className="btn btn-primary" />
             </div>
+            {company.emailVerified === false && (
+              <div className="alert alert-warn compact" role="status"><FiAlertTriangle aria-hidden="true" /> {t("Confirm your email first: we sent a link to {email}. Your roles show to applicants once it's confirmed.", { email: company.email })}</div>
+            )}
+            <ShareButtons url={share} jobTitle={job?.title || company.name} companyName={company.name} size="lg" className="center-actions" />
             <div className="share-actions center-actions">
-              <a className="btn btn-secondary" href={wa} target="_blank" rel="noreferrer noopener"><FiMessageCircle /> {t("Share on WhatsApp")}</a>
               <a className="btn btn-ghost" href={url} target="_blank" rel="noreferrer">{t("Preview the page")}</a>
             </div>
             <div className="form-actions end">

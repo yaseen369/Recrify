@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { FiAlertCircle, FiArrowLeft, FiArrowRight } from "react-icons/fi";
+import React, { useEffect, useRef, useState } from "react";
+import { FiAlertCircle, FiAlertTriangle, FiArrowLeft, FiArrowRight, FiCheckCircle } from "react-icons/fi";
 import { Field, Logo, Spinner } from "../components/ui";
 import { BackButton } from "../components/BackButton";
 import { LanguageSwitch } from "../components/SiteLayout";
@@ -31,10 +31,24 @@ function AuthShell({ title, subtitle, children, footer }) {
 
 export function SignupPage({ onSignedIn, onTryDemo }) {
   const { lang } = useI18n();
-  const [form, setForm] = useState({ companyName: "", email: "", password: "" });
+  const [form, setForm] = useState({ companyName: "", email: "", password: "", website: "" });
   const [touched, setTouched] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [nameTaken, setNameTaken] = useState("");
+  const checkSeq = useRef(0);
+  // Warn early when a company with this name already has an account (someone may be signing up twice).
+  useEffect(() => {
+    const name = form.companyName.trim();
+    if (name.length < 2) { setNameTaken(""); return undefined; }
+    const seq = ++checkSeq.current;
+    const timer = setTimeout(() => {
+      accountApi.nameCheck(name)
+        .then((r) => { if (seq === checkSeq.current) setNameTaken(r?.taken ? name : ""); })
+        .catch(() => { if (seq === checkSeq.current) setNameTaken(""); });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [form.companyName]);
   const errors = {
     companyName: form.companyName.trim().length < 2 ? t("Enter your company's name.") : "",
     email: EMAIL_RE.test(form.email.trim()) ? "" : t("Enter a valid work email."),
@@ -48,8 +62,8 @@ export function SignupPage({ onSignedIn, onTryDemo }) {
     setBusy(true);
     setError("");
     try {
-      const res = await accountApi.signup({ company_name: form.companyName.trim(), email: form.email.trim(), password: form.password, language: interviewLangFor(lang) });
-      onSignedIn({ kind: "company", token: res.token, company: res.company }, "/hr/welcome");
+      const res = await accountApi.signup({ company_name: form.companyName.trim(), email: form.email.trim(), password: form.password, language: interviewLangFor(lang), website: form.website });
+      onSignedIn({ kind: "company", token: res.token, company: res.company, verificationSent: Boolean(res.verificationSent) }, "/hr/welcome");
     } catch (err) {
       setError(err.message);
     } finally {
@@ -76,6 +90,15 @@ export function SignupPage({ onSignedIn, onTryDemo }) {
           <input id="su-company" className="input" dir="auto" autoComplete="organization" autoFocus value={form.companyName}
             onChange={(e) => setForm((p) => ({ ...p, companyName: e.target.value }))} onBlur={() => setTouched((x) => ({ ...x, companyName: true }))} />
         </Field>
+        {nameTaken && nameTaken === form.companyName.trim() && (
+          <div className="alert alert-warn compact" role="status">
+            <FiAlertTriangle aria-hidden="true" /> <span>{t("A company called {name} already has a Recrify account. If it's yours, sign in instead, or ask its owner to add you to the team.", { name: nameTaken })} <a href="#/login">{t("Sign in")}</a></span>
+          </div>
+        )}
+        <div className="hp-field" aria-hidden="true">
+          <label htmlFor="su-website">Website</label>
+          <input id="su-website" tabIndex={-1} autoComplete="off" value={form.website} onChange={(e) => setForm((p) => ({ ...p, website: e.target.value }))} />
+        </div>
         <Field label={t("Work email")} htmlFor="su-email" error={touched.email && errors.email}>
           <input id="su-email" className="input ltr" type="email" autoComplete="email" inputMode="email" value={form.email}
             onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))} onBlur={() => setTouched((x) => ({ ...x, email: true }))} />
@@ -268,6 +291,106 @@ export function ResetPasswordPage({ token, onSignedIn }) {
           </button>
         </form>
       )}
+    </AuthShell>
+  );
+}
+
+
+// Opened from the confirmation email: #/verify/<token>
+export function VerifyEmailPage({ token, signedIn }) {
+  const [state, setState] = useState({ busy: true, ok: false, error: "", company: null });
+  useEffect(() => {
+    let alive = true;
+    accountApi.verifyEmail({ token })
+      .then((r) => { if (alive) setState({ busy: false, ok: true, error: "", company: r.company }); })
+      .catch((e) => { if (alive) setState({ busy: false, ok: false, error: e.message, company: null }); });
+    return () => { alive = false; };
+  }, [token]);
+  return (
+    <AuthShell title={state.busy ? t("Confirming your email…") : state.ok ? t("Your email is confirmed") : t("This link didn't work")}>
+      {state.busy && <div className="center-block"><Spinner size={24} label={t("Loading…")} /></div>}
+      {state.ok && (
+        <>
+          <div className="alert alert-success compact" role="status"><FiCheckCircle aria-hidden="true" /> {t("Thanks. Your roles now show on the job board and your careers page.")}</div>
+          <a className="btn btn-primary btn-block" href={signedIn ? "#/hr" : "#/login"}>{signedIn ? t("Go to your workspace") : t("Sign in")}</a>
+        </>
+      )}
+      {!state.busy && !state.ok && (
+        <>
+          <div className="alert alert-error compact" role="alert"><FiAlertCircle aria-hidden="true" /> {state.error}</div>
+          <p className="small muted">{t("Sign in, and you can send yourself a new confirmation link from the banner at the top of your workspace.")}</p>
+          <a className="btn btn-primary btn-block" href={signedIn ? "#/hr" : "#/login"}>{signedIn ? t("Go to your workspace") : t("Sign in")}</a>
+        </>
+      )}
+    </AuthShell>
+  );
+}
+
+// Opened from a team invite: #/join/<token>
+export function JoinTeamPage({ token, onSignedIn }) {
+  const [info, setInfo] = useState({ busy: true, error: "", companyName: "", email: "", taken: false });
+  const [form, setForm] = useState({ name: "", password: "" });
+  const [touched, setTouched] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let alive = true;
+    accountApi.readInvite(token)
+      .then((r) => { if (alive) setInfo({ busy: false, error: "", companyName: r.companyName, email: r.email, taken: Boolean(r.taken) }); })
+      .catch((e) => { if (alive) setInfo({ busy: false, error: e.message, companyName: "", email: "", taken: false }); });
+    return () => { alive = false; };
+  }, [token]);
+  const errors = {
+    name: form.name.trim().length < 2 ? t("Enter your name.") : "",
+    password: form.password.length >= 8 ? "" : t("Use at least 8 characters."),
+  };
+  async function submit(e) {
+    e.preventDefault();
+    setTouched({ name: true, password: true });
+    if (errors.name || errors.password) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await accountApi.acceptInvite({ token, name: form.name.trim(), password: form.password });
+      onSignedIn({ kind: "company", token: res.token, company: res.company }, "/hr");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (info.busy) return <AuthShell title={t("Opening your invite…")}><div className="center-block"><Spinner size={24} label={t("Loading…")} /></div></AuthShell>;
+  if (info.error || info.taken) {
+    return (
+      <AuthShell title={info.taken ? t("You already have an account") : t("This invite didn't work")}>
+        <div className="alert alert-error compact" role="alert"><FiAlertCircle aria-hidden="true" /> {info.taken ? t("This email already has a Recrify account. Sign in with it.") : info.error}</div>
+        <a className="btn btn-primary btn-block" href="#/login">{t("Sign in")}</a>
+      </AuthShell>
+    );
+  }
+  return (
+    <AuthShell title={t("Join {company} on Recrify", { company: info.companyName })} subtitle={t("You'll review candidates with your team. Choose your name and a password to finish.")}>
+      <form onSubmit={submit} noValidate>
+        <Field label={t("Email")} htmlFor="jn-email">
+          <input id="jn-email" className="input ltr" value={info.email} readOnly />
+        </Field>
+        <Field label={t("Your name")} htmlFor="jn-name" error={touched.name && errors.name}>
+          <input id="jn-name" className="input" dir="auto" autoComplete="name" autoFocus value={form.name}
+            onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))} onBlur={() => setTouched((x) => ({ ...x, name: true }))} />
+        </Field>
+        <Field label={t("Password")} htmlFor="jn-password" hint={t("At least 8 characters.")} error={touched.password && errors.password}>
+          <input id="jn-password" className="input ltr" type="password" autoComplete="new-password" value={form.password}
+            onChange={(e) => setForm((p) => ({ ...p, password: e.target.value }))} onBlur={() => setTouched((x) => ({ ...x, password: true }))} />
+        </Field>
+        {error && <div className="alert alert-error compact" role="alert"><FiAlertCircle aria-hidden="true" /> {error}</div>}
+        <button className="btn btn-primary btn-block btn-lg" type="submit" disabled={busy}>
+          {busy ? <Spinner /> : <>{t("Join the team")} <FiArrowRight className="flip-rtl" /></>}
+        </button>
+        <p className="small muted center">
+          {t("By joining you agree to the")} <a className="link" href="#/terms" target="_blank" rel="noreferrer">{t("Terms of use")}</a>{" "}
+          {t("and the")} <a className="link" href="#/privacy" target="_blank" rel="noreferrer">{t("Privacy policy")}</a>.
+        </p>
+      </form>
     </AuthShell>
   );
 }

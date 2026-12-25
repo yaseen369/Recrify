@@ -1,13 +1,14 @@
 import React, { useState } from "react";
 import {
   FiAlertTriangle, FiCheck, FiCheckCircle, FiDownload, FiInfo, FiMail, FiMessageCircle, FiMinusCircle,
-  FiHelpCircle, FiPhone, FiRotateCcw, FiStar, FiTrash2, FiUpload, FiXCircle,
+  FiHelpCircle, FiPhone, FiStar, FiTrash2, FiUpload, FiXCircle,
 } from "react-icons/fi";
 import { ConfirmDialog, Drawer, RichText, ScoreRing, Spinner, StatusBadge, TierBadge } from "../../components/ui";
 import { useToast } from "../../components/Toasts";
 import { downloadDocument } from "../../lib/api";
 import { detectLikelyAiAnswer, ensureArray } from "../../lib/core";
-import { formatDate, initials, questionsFor, realEmail } from "../../lib/jobs";
+import { STAGES, formatDate, initials, questionsFor, realEmail, stageLabel } from "../../lib/jobs";
+import { useMoveStage } from "./stages";
 import { languageLabel } from "../../lib/config";
 import { t } from "../../lib/i18n";
 
@@ -37,7 +38,11 @@ export function messageTemplate(kind, app, job, companyName) {
   const ar = /^ar/i.test(app.language || "");
   if (ar) {
     const subject = `طلبك لوظيفة ${job.title} لدى ${companyName}`;
-    const body = kind === "shortlisted"
+    const body = kind === "interview"
+      ? `مرحباً ${first}،\n\nشكراً لتقديمك على وظيفة ${job.title}. نود دعوتك إلى مقابلة مع فريقنا.\n\nيرجى إخبارنا بالأوقات المناسبة لك خلال الأيام القادمة.\n\nمع التحية،\n${companyName}`
+      : kind === "offer"
+        ? `مرحباً ${first}،\n\nيسعدنا أن نقدم لك عرضاً لوظيفة ${job.title}. سنرسل لك تفاصيل العرض قريباً، ويسعدنا الإجابة عن أي سؤال.\n\nمع التحية،\n${companyName}`
+      : kind === "shortlisted"
       ? `مرحباً ${first}،\n\nشكراً لتقديمك على وظيفة ${job.title}. يسعدنا إبلاغك بأنك انتقلت إلى المرحلة التالية، ونود تحديد موعد لمقابلة.\n\nيرجى إخبارنا بالأوقات المناسبة لك خلال الأيام القادمة.\n\nمع التحية،\n${companyName}`
       : kind === "hired"
         ? `مرحباً ${first}،\n\nيسعدنا أن نقدم لك عرضاً لوظيفة ${job.title}. سنتواصل معك قريباً بتفاصيل العرض والخطوات التالية.\n\nمع التحية،\n${companyName}`
@@ -45,7 +50,11 @@ export function messageTemplate(kind, app, job, companyName) {
     return { subject, body };
   }
   const subject = `Your application for ${job.title} at ${companyName}`;
-  const body = kind === "shortlisted"
+  const body = kind === "interview"
+    ? `Hi ${first},\n\nThank you for applying for the ${job.title} role. We'd like to invite you to an interview with our team.\n\nPlease reply with a few times that suit you over the coming days.\n\nBest regards,\n${companyName}`
+    : kind === "offer"
+      ? `Hi ${first},\n\nWe're delighted to offer you the ${job.title} role. We'll send the details of the offer shortly, and we're happy to answer any questions.\n\nBest regards,\n${companyName}`
+    : kind === "shortlisted"
     ? `Hi ${first},\n\nThank you for applying for the ${job.title} role. We're pleased to let you know you've moved to the next stage, and we'd like to arrange an interview.\n\nPlease reply with a few times that suit you over the coming days.\n\nBest regards,\n${companyName}`
     : kind === "hired"
       ? `Hi ${first},\n\nWe're delighted to offer you the ${job.title} role. We'll be in touch shortly with the details of the offer and next steps.\n\nBest regards,\n${companyName}`
@@ -70,6 +79,7 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
   const [notes, setNotes] = useState(app?.notes || "");
   const [savingNotes, setSavingNotes] = useState(false);
   const [deciding, setDeciding] = useState("");
+  const { move } = useMoveStage(ws);
   if (!app || !job) return null;
   const company = companyName || ws?.company?.name || t("Our team");
   const status = app.status || "new";
@@ -88,20 +98,8 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
 
   async function decide(next) {
     setDeciding(next);
-    try {
-      await ws.actions.updateApplication(app.id, { status: next });
-      const msg = {
-        shortlisted: t("{name} is shortlisted.", { name: app.candidateName }),
-        rejected: t("{name} is marked as not moving forward.", { name: app.candidateName }),
-        hired: t("{name} is marked as hired.", { name: app.candidateName }),
-        new: t("{name} is back to new.", { name: app.candidateName }),
-      }[next];
-      toast.success(msg);
-    } catch (e) {
-      toast.error(e.message);
-    } finally {
-      setDeciding("");
-    }
+    await move(app, next);
+    setDeciding("");
   }
 
   async function saveNotes() {
@@ -177,18 +175,21 @@ export default function CandidateDrawer({ application: app, job, rank, onClose, 
         </div>
       </div>
 
-      <div className="decision-bar" role="group" aria-label={t("Your decision")}>
-        <button className={`btn btn-sm ${status === "shortlisted" ? "btn-primary" : "btn-secondary"}`} onClick={() => decide("shortlisted")} disabled={Boolean(deciding) || status === "shortlisted"}>
-          {deciding === "shortlisted" ? <Spinner /> : <FiStar />} {t("Shortlist")}
-        </button>
-        <button className={`btn btn-sm ${status === "hired" ? "btn-success" : "btn-secondary"}`} onClick={() => decide("hired")} disabled={Boolean(deciding) || status === "hired"}>
-          {deciding === "hired" ? <Spinner /> : <FiCheck />} {t("Hired")}
-        </button>
-        <button className={`btn btn-sm ${status === "rejected" ? "btn-danger" : "btn-secondary"}`} onClick={() => decide("rejected")} disabled={Boolean(deciding) || status === "rejected"}>
-          {deciding === "rejected" ? <Spinner /> : <FiXCircle />} {t("Not moving forward")}
-        </button>
-        {status !== "new" && (
-          <button className="btn btn-ghost btn-sm" onClick={() => decide("new")} disabled={Boolean(deciding)}><FiRotateCcw /> {t("Undo")}</button>
+      <div className="stage-bar" role="group" aria-label={t("Hiring stage")}>
+        <span className="small muted stage-bar-label">{t("Hiring stage")}</span>
+        <div className="stage-steps">
+          {STAGES.filter((s) => s !== "rejected").map((s) => (
+            <button key={s} type="button" className={`stage-step ${status === s ? "is-current" : ""} ${STAGES.indexOf(s) < STAGES.indexOf(status) && status !== "rejected" ? "is-done" : ""}`}
+              aria-pressed={status === s} onClick={() => decide(s)} disabled={Boolean(deciding)}>
+              {deciding === s ? <Spinner /> : s === "hired" ? <FiCheck aria-hidden="true" /> : s === "shortlisted" ? <FiStar aria-hidden="true" /> : null} {stageLabel(s)}
+            </button>
+          ))}
+          <button type="button" className={`stage-step stage-reject ${status === "rejected" ? "is-current" : ""}`} aria-pressed={status === "rejected"} onClick={() => decide("rejected")} disabled={Boolean(deciding)}>
+            {deciding === "rejected" ? <Spinner /> : <FiXCircle aria-hidden="true" />} {t("Not moving forward")}
+          </button>
+        </div>
+        {ws?.kind === "company" && ws?.company?.notifyCandidates !== false && !cvOnly && (
+          <p className="small muted stage-note">{t("Applicants get an email when you move them, if email is set up. You can turn this off in Settings.")}</p>
         )}
       </div>
       {msg && (mailHref || waHref) && (

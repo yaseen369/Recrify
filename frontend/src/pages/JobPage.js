@@ -1,10 +1,10 @@
 import React from "react";
 import { FiArrowRight, FiBriefcase, FiClock, FiMapPin, FiShare2, FiUser } from "react-icons/fi";
 import { PublicLayout } from "../components/SiteLayout";
-import { CopyButton } from "../components/ui";
+import ShareButtons from "../components/ShareButtons";
 import { parseJobText, formatDate } from "../lib/jobs";
 import { careersPath } from "../lib/router";
-import { careersUrl } from "../lib/workspace";
+import { shareUrl as roleShareUrl } from "../lib/workspace";
 import { t } from "../lib/i18n";
 import NotFound from "./NotFound";
 
@@ -14,7 +14,7 @@ export default function JobPage({ company, job }) {
   }
   const info = parseJobText(job.requirements);
   const applyHref = `#${careersPath(company.slug, job.id, true)}`;
-  const shareUrl = careersUrl(company.slug, job.id);
+  const shareUrl = roleShareUrl(company.slug, job.id);
   return (
     <PublicLayout company={company} variant="careers" back={careersPath(company.slug)}>
       <div className="container section">
@@ -60,7 +60,7 @@ export default function JobPage({ company, job }) {
               </div>
               <div className="share-row">
                 <span className="muted small"><FiShare2 /> {t("Know someone who'd fit?")}</span>
-                <CopyButton text={shareUrl} label={t("Copy link")} className="btn btn-ghost btn-sm" />
+                <ShareButtons url={shareUrl} jobTitle={job.title} companyName={company.name} />
               </div>
             </div>
           </aside>

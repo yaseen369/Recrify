@@ -6,7 +6,7 @@ import { buildApplicationRecord } from "./pages/ApplyPage";
 import { messageTemplate } from "./pages/hr/CandidateDrawer";
 import { rankingSheet } from "./pages/hr/CandidatesSection";
 import { inGroups, retrySettings } from "./pages/hr/BulkUpload";
-import { cleanCriteria, formToJob, requirementsFromText } from "./pages/hr/JobForm";
+import { cleanCriteria, draftToForm, formToJob, requirementsFromText } from "./pages/hr/JobForm";
 import { contactFromText, nameFromFile } from "./lib/workspace";
 import { rankApplications } from "./pages/hr/useRanking";
 import { mergeSeedRecords } from "./lib/core";
@@ -158,6 +158,7 @@ function installFetch() {
     const method = (opts.method || "GET").toUpperCase();
     const body = opts.body && typeof opts.body === "string" ? JSON.parse(opts.body) : null;
     const u = String(url).replace(/^https?:\/\/[^/]+/, "");
+    let m0;
     if (u === "/health") return jsonResponse({ status: "ok" });
     if (u === "/upload_resume") {
       if (server.uploadMode === "503") return jsonResponse({ detail: "AI not configured" }, 503);
@@ -198,6 +199,36 @@ function installFetch() {
       server.applications = [];
       return jsonResponse({ token: "TOKEN", company: { ...COMPANY, name: body.company_name } });
     }
+    if (u.startsWith("/api/auth/name-check")) {
+      server.nameChecks = (server.nameChecks || 0) + 1;
+      return jsonResponse({ taken: /nile tech/i.test(decodeURIComponent(u.split("name=")[1] || "")) });
+    }
+    if (u === "/api/auth/verify") {
+      if (body.token !== "VERIFYTOKEN") return jsonResponse({ detail: "This confirmation link has expired. Sign in and ask for a new one." }, 400);
+      return jsonResponse({ verified: true, company: COMPANY });
+    }
+    if (u === "/api/me/verify/resend") { server.resent = true; return jsonResponse({ sent: true, verified: false }); }
+    if (u.startsWith("/api/auth/invite/")) {
+      if (!u.endsWith("/INVITETOKEN")) return jsonResponse({ detail: "This invite has expired. Ask for a new one." }, 400);
+      return jsonResponse({ companyName: "Nile Tech", email: "sara@nile.example", taken: false });
+    }
+    if (u === "/api/auth/accept-invite") {
+      server.accepted = body;
+      return jsonResponse({ token: "MEMBERTOKEN", company: { ...COMPANY, you: { kind: "member", id: "mem_1", email: "sara@nile.example", name: body.name } } });
+    }
+    if (u === "/api/team/invite") {
+      server.invited = body;
+      return jsonResponse(server.mailReady ? { sent: true, link: null } : { sent: false, link: "https://recrify.pages.dev/#/join/INVITETOKEN" });
+    }
+    m0 = u.match(/^\/api\/team\/([^/]+)$/);
+    if (m0 && method === "DELETE") { server.removed = m0[1]; server.team = (server.team || []).filter((x) => x.id !== m0[1]); return jsonResponse({ removed: true }); }
+    if (u === "/api/jobs/draft") {
+      server.draft = body;
+      return jsonResponse({ title: "Senior Accountant", requirements: "Location: Riyadh\n\nAbout the role:\nLead the monthly close.\n\nRequirements:\n- 5 years of accounting\n- IFRS", criteria: [{ text: "5 years of accounting", mustHave: true, weight: 2 }, { text: "IFRS", mustHave: false, weight: 1 }] });
+    }
+    if (u === "/api/admin/problems") return jsonResponse({ problems: [{ id: "p1", where: "POST /upload_resume", message: "ValueError: boom", count: 3, firstAt: "2026-12-25T01:00:00Z", lastAt: "2026-12-25T02:00:00Z" }], alertsTo: true, emailReady: false });
+    if (u === "/api/admin/usage") return jsonResponse({ usage: { ai_calls: { today: 12, week: 40, month: 90 }, cvs_scored: { today: 3, week: 9, month: 20 } }, aiDailyLimit: 2000 });
+    if (u === "/api/client-errors") { server.clientErrors = [...(server.clientErrors || []), body]; return jsonResponse({ ok: true }); }
     if (u === "/api/auth/forgot") {
       if (server.resetMode === "off") return jsonResponse({ detail: "Password reset by email isn't set up yet. Please contact us and we'll help you get back in." }, 503);
       server.forgot = body;
@@ -214,7 +245,7 @@ function installFetch() {
     }
     if (u === "/api/workspace") {
       if (server.workspaceStatus !== 200) return jsonResponse({ detail: "Please sign in again." }, server.workspaceStatus);
-      return jsonResponse({ company: server.company, jobs: server.jobs, applications: server.applications, sourced: [] });
+      return jsonResponse({ company: server.company, jobs: server.jobs, applications: server.applications, sourced: [], team: server.team || [] });
     }
     if (u === "/api/jobs" && method === "POST") {
       const job = { id: `job_${server.jobs.length + 2}`, ...body, weightInterview: 1 - body.weightResume, status: "open", createdAt: new Date().toISOString() };
@@ -229,7 +260,7 @@ function installFetch() {
     m = u.match(/^\/api\/applications\/([^/]+)$/);
     if (m && method === "PATCH") {
       server.applications = server.applications.map((a) => (a.id === m[1] ? { ...a, ...body } : a));
-      return jsonResponse({ application: server.applications.find((a) => a.id === m[1]) });
+      return jsonResponse({ application: server.applications.find((a) => a.id === m[1]), emailed: Boolean(server.mailReady && body.status) });
     }
     if (u === "/api/me" && method === "PATCH") {
       server.company = { ...server.company, ...body };
@@ -882,7 +913,7 @@ describe("company accounts", () => {
     fireEvent.click(within(drawer).getByRole("tab", { name: /^interview/i }));
     expect(within(drawer).getByText(/concrete example given/i)).toBeInTheDocument();
     // decision
-    await act(async () => { fireEvent.click(within(drawer).getByRole("button", { name: /^shortlist$/i })); });
+    await act(async () => { fireEvent.click(within(drawer).getByRole("button", { name: /^shortlisted$/i })); });
     expect(bodyOf(callsTo("/api/applications/app_1", "PATCH")[0])).toEqual({ status: "shortlisted" });
     await waitFor(() => expect(within(drawer).getAllByText("Shortlisted").length).toBeGreaterThan(0));
     // ready-made messages in the candidate's language (Arabic here)
@@ -1567,5 +1598,189 @@ describe("key requirements, CV uploads and spreadsheets", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "إضافة متطلب" }));
     expect(within(dialog).getByLabelText("المتطلب 1")).toBeInTheDocument();
     expect(within(dialog).getByRole("option", { name: "مهم جدًا (×3)" })).toBeInTheDocument();
+  });
+});
+
+
+const SS_DEMO_KEY = "recrify_demo_session";
+
+describe("hiring stages, team, sign-up checks, job writer, sharing and admin", () => {
+  const signedIn = (company = COMPANY) => localStorage.setItem("recrify_session_v1", JSON.stringify({ kind: "company", token: "TOKEN", company }));
+
+  test("the candidate panel moves people through the hiring stages and says when they were emailed", async () => {
+    server.mailReady = true;
+    server.company = { ...COMPANY, notifyCandidates: true };
+    signedIn();
+    window.location.hash = "#/hr/candidates/job_1";
+    render(<App />);
+    fireEvent.click(await screen.findByText("Mona Hassan"));
+    const drawer = screen.getByRole("dialog", { name: /candidate/i });
+    const steps = within(drawer).getByRole("group", { name: /hiring stage/i });
+    expect(within(steps).getAllByRole("button").map((b) => b.textContent.trim())).toEqual(["New", "Shortlisted", "Interview", "Offer", "Hired", "Not moving forward"]);
+    expect(within(drawer).getByText(/applicants get an email when you move them/i)).toBeInTheDocument();
+    await act(async () => { fireEvent.click(within(steps).getByRole("button", { name: /^interview$/i })); });
+    expect(bodyOf(callsTo("/api/applications/app_1", "PATCH")[0])).toEqual({ status: "interview" });
+    expect(await screen.findByText(/mona hassan moved to interview\. we emailed them about it\./i)).toBeInTheDocument();
+    expect(within(steps).getByRole("button", { name: /^interview$/i })).toHaveAttribute("aria-pressed", "true");
+    expect(within(steps).getByRole("button", { name: /^shortlisted$/i }).className).toMatch(/is-done/);
+    // a ready-made message for the interview stage, in the candidate's language (Arabic)
+    expect(decodeURIComponent(within(drawer).getByRole("link", { name: /^email$/i }).getAttribute("href"))).toMatch(/نود دعوتك إلى مقابلة/);
+  });
+
+  test("the board view shows a column per stage and moves a candidate from a card", async () => {
+    server.applications = [SERVER_APP, { ...SERVER_APP, id: "app_2", candidateName: "Ali Omar", candidateEmail: "ali@example.com", status: "offer", resumeScore: 40 }];
+    signedIn();
+    window.location.hash = "#/hr/candidates/job_1";
+    render(<App />);
+    await screen.findByText("Mona Hassan");
+    fireEvent.click(screen.getByRole("button", { name: /^board$/i }));
+    const board = screen.getByLabelText(/hiring board/i);
+    const cols = within(board).getAllByRole("region");
+    expect(cols.map((c) => c.getAttribute("aria-label"))).toEqual(["New", "Shortlisted", "Interview", "Offer", "Hired", "Rejected"]);
+    expect(within(cols[3]).getByText("Ali Omar")).toBeInTheDocument();
+    expect(within(cols[0]).getByText("Mona Hassan")).toBeInTheDocument();
+    await act(async () => { fireEvent.change(within(cols[0]).getByLabelText(/move mona hassan to/i), { target: { value: "hired" } }); });
+    expect(bodyOf(callsTo("/api/applications/app_1", "PATCH")[0])).toEqual({ status: "hired" });
+    await waitFor(() => expect(within(screen.getAllByRole("region")[4]).getByText("Mona Hassan")).toBeInTheDocument());
+    expect(localStorage.getItem("recrify.candidatesView")).toBe("board");
+    // the stage is in the spreadsheet too
+    expect(rankingSheet(SERVER_JOB, [{ ...SERVER_APP, rank: 1, computedFinalScore: 76, status: "offer" }]).rows[0][4]).toBe("Offer");
+  });
+
+  test("sign-up warns about a company name that already has an account and sends the hidden field", async () => {
+    window.location.hash = "#/signup";
+    render(<App />);
+    fireEvent.change(screen.getByLabelText(/company name/i), { target: { value: "Nile Tech" } });
+    expect(await screen.findByText(/a company called nile tech already has a recrify account/i, {}, { timeout: 2500 })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/company name/i), { target: { value: "Blue Sea Ltd" } });
+    await waitFor(() => expect(screen.queryByText(/already has a recrify account/i)).not.toBeInTheDocument(), { timeout: 2500 });
+    fireEvent.change(screen.getByLabelText(/work email/i), { target: { value: "hr@bluesea.example" } });
+    fireEvent.change(screen.getByLabelText(/^password/i), { target: { value: "longenough1" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /create account/i })); });
+    expect(bodyOf(callsTo("/api/auth/signup", "POST")[0])).toMatchObject({ company_name: "Blue Sea Ltd", website: "" });
+  });
+
+  test("the confirm-email link confirms the account, and a bad one explains what to do", async () => {
+    window.location.hash = "#/verify/VERIFYTOKEN";
+    const { unmount } = render(<App />);
+    expect(await screen.findByText(/your email is confirmed/i)).toBeInTheDocument();
+    expect(bodyOf(callsTo("/api/auth/verify", "POST")[0])).toEqual({ token: "VERIFYTOKEN" });
+    unmount();
+    window.location.hash = "#/verify/OLD";
+    render(<App />);
+    expect(await screen.findByText(/this confirmation link has expired/i)).toBeInTheDocument();
+  });
+
+  test("an unconfirmed owner sees a banner and can send the link again", async () => {
+    server.company = { ...COMPANY, emailVerified: false };
+    signedIn(server.company);
+    window.location.hash = "#/hr";
+    render(<App />);
+    expect(await screen.findByText(/confirm your email: we sent a link to hr@nile.example/i)).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /send the link again/i })); });
+    expect(server.resent).toBe(true);
+    expect(await screen.findByText(/we sent a new link to hr@nile.example/i)).toBeInTheDocument();
+  });
+
+  test("a colleague joins from an invite link and lands in the workspace", async () => {
+    window.location.hash = "#/join/INVITETOKEN";
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: /join nile tech on recrify/i })).toBeInTheDocument();
+    expect(screen.getByDisplayValue("sara@nile.example")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/your name/i), { target: { value: "Sara Ali" } });
+    fireEvent.change(screen.getByLabelText(/^password/i), { target: { value: "colleague-pass1" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /join the team/i })); });
+    expect(server.accepted).toEqual({ token: "INVITETOKEN", name: "Sara Ali", password: "colleague-pass1" });
+    await waitFor(() => expect(window.location.hash).toBe("#/hr"));
+    expect(JSON.parse(localStorage.getItem("recrify_session_v1")).token).toBe("MEMBERTOKEN");
+  });
+
+  test("the owner invites a colleague (link to share when email isn't set up) and turns applicant emails off", async () => {
+    server.team = [{ id: "mem_1", email: "sara@nile.example", name: "Sara Ali", createdAt: "2026-12-25T01:00:00Z" }];
+    server.company = { ...COMPANY, notifyCandidates: true, you: { kind: "owner", id: "co_1", email: "hr@nile.example", name: "" } };
+    signedIn(server.company);
+    window.location.hash = "#/hr/settings";
+    render(<App />);
+    expect(await screen.findByText("Sara Ali")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/invite a colleague by email/i), { target: { value: "omar@nile.example" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /send invite/i })); });
+    expect(server.invited).toMatchObject({ email: "omar@nile.example" });
+    expect(await screen.findByDisplayValue("https://recrify.pages.dev/#/join/INVITETOKEN")).toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole("checkbox", { name: /email applicants when they apply/i })); });
+    expect(bodyOf(callsTo("/api/me", "PATCH")[0])).toEqual({ notifyCandidates: false });
+    fireEvent.click(screen.getByRole("button", { name: /^remove$/i }));
+    await act(async () => { fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: /^remove$/i })); });
+    expect(server.removed).toBe("mem_1");
+    expect(screen.getByRole("button", { name: /delete my company account/i })).toBeInTheDocument();
+  });
+
+  test("a team member doesn't get the owner's controls", async () => {
+    server.company = { ...COMPANY, you: { kind: "member", id: "mem_1", email: "sara@nile.example", name: "Sara Ali" } };
+    server.team = [{ id: "mem_1", email: "sara@nile.example", name: "Sara Ali" }];
+    signedIn(server.company);
+    window.location.hash = "#/hr/settings";
+    render(<App />);
+    expect(await screen.findByText(/team member of nile tech/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /delete my company account/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/invite a colleague/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /email applicants/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^company name/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /leave the team/i })).toBeInTheDocument();
+  });
+
+  test("the AI writes a job post from notes into the form", async () => {
+    signedIn();
+    window.location.hash = "#/hr/jobs/new";
+    render(<App />);
+    const dialog = await screen.findByRole("dialog", { name: /new role/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /write it with ai/i }));
+    fireEvent.change(within(dialog).getByLabelText(/notes about the role/i), { target: { value: "senior accountant in Riyadh, 5 years, IFRS" } });
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: /write the post/i })); });
+    expect(server.draft).toEqual({ notes: "senior accountant in Riyadh, 5 years, IFRS", language: "en" });
+    expect(within(dialog).getByLabelText(/job title/i)).toHaveValue("Senior Accountant");
+    expect(within(dialog).getByLabelText(/^location/i)).toHaveValue("Riyadh");
+    expect(within(dialog).getByLabelText(/description and requirements/i).value).toMatch(/^About the role:\nLead the monthly close\./);
+    expect(within(dialog).getByLabelText("Requirement 1")).toHaveValue("5 years of accounting");
+    expect(draftToForm({ title: "", requirements: "الموقع: جدة\n\nالمتطلبات:\n- خبرة", criteria: [] }, { title: "X", location: "", requirements: "", criteria: [] }))
+      .toMatchObject({ title: "X", location: "جدة", requirements: "المتطلبات:\n- خبرة" });
+  });
+
+  test("the demo explains the AI writer needs a company account", async () => {
+    sessionStorage.setItem(SS_DEMO_KEY, "1");
+    window.location.hash = "#/hr/jobs/new";
+    render(<App />);
+    const dialog = await screen.findByRole("dialog", { name: /new role/i });
+    expect(within(dialog).getByText(/in a company account, the ai can write the post/i)).toBeInTheDocument();
+    sessionStorage.removeItem(SS_DEMO_KEY);
+  });
+
+  test("a role can be shared on LinkedIn and WhatsApp", async () => {
+    signedIn();
+    window.location.hash = "#/hr/jobs";
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: /share backend engineer/i }));
+    const dialog = screen.getByRole("dialog", { name: /share backend engineer/i });
+    const li = within(dialog).getByRole("link", { name: /linkedin/i }).getAttribute("href");
+    expect(li).toMatch(/^https:\/\/www\.linkedin\.com\/sharing\/share-offsite\/\?url=/);
+    expect(decodeURIComponent(li)).toMatch(/#\/c\/nile-tech\/jobs\/job_1$/);
+    expect(decodeURIComponent(within(dialog).getByRole("link", { name: /whatsapp/i }).getAttribute("href"))).toMatch(/Nile Tech is hiring: Backend Engineer\. Apply on Recrify: .*#\/c\/nile-tech\/jobs\/job_1$/);
+  });
+
+  test("the admin page shows problems and usage with the Railway note", async () => {
+    sessionStorage.setItem("recrify_admin_key", "right-admin-key-123456");
+    window.location.hash = "#/admin";
+    render(<App />);
+    fireEvent.click(await screen.findByRole("tab", { name: /problems/i }));
+    expect(await screen.findByText("ValueError: boom")).toBeInTheDocument();
+    expect(screen.getByText(/error alerts are waiting for email to be set up/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /usage/i }));
+    expect(await screen.findByText(/ai requests today: 12 of the daily limit of 2000/i)).toBeInTheDocument();
+    expect(screen.getByText(/the free plan gives \$5 of usage each month/i)).toBeInTheDocument();
+    sessionStorage.removeItem("recrify_admin_key");
+  });
+
+  test("new routes", () => {
+    expect(parseRoute("#/verify/abc.def")).toEqual({ name: "verify", token: "abc.def" });
+    expect(parseRoute("#/join/abc.def")).toEqual({ name: "join", token: "abc.def" });
   });
 });

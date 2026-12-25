@@ -19,7 +19,13 @@ Graduation project, B.Sc. Software Engineering, Near East University (2026). Sup
 - Key requirements per role, each marked as a must-have or weighted ×2/×3; a missing must-have caps the resume score
 - 3 to 5 interview questions for each candidate, based on the gaps in their CV; the AI interview asks about those gaps too
 - Upload CVs you already have (up to 100 at a time, scored a few at a time), including scanned or photographed CVs read with text recognition
-- Shortlist, reject or mark as hired, keep private notes, and send ready-made email or WhatsApp messages in the candidate's language
+- Hiring stages (New, Shortlisted, Interview, Offer, Hired, Rejected) on a board you can drag cards across, or as a ranked list
+- Applicants get an email when they apply and when they move stage, in the language they applied in (can be turned off)
+- Team accounts: invite colleagues by email; they see the same roles and candidates, the owner keeps the account settings
+- An AI job post writer: a few notes become a full post with its key requirements, ready to edit
+- Share a role on LinkedIn or WhatsApp with a proper link preview (title and company)
+- Email confirmation at sign-up and a warning when a company name already has an account
+- Keep private notes and send ready-made email or WhatsApp messages in the candidate's language
 - Open and close roles, export the ranking to Excel (.xlsx) or CSV, download Word reports, and keep a sourcing pipeline
 - Accounts and data stored in PostgreSQL, so the whole team sees the same candidates on every device
 - A demo workspace that runs in the browser without an account, filled with 20 sample roles (English and Arabic) and 140 made-up applicants
@@ -34,6 +40,11 @@ Graduation project, B.Sc. Software Engineering, Near East University (2026). Sup
 - The AI is told to ignore name, gender, age, nationality, religion and other personal details
 - Candidates agree before applying; recruiters make every decision
 - Scores are signed by the server, so a candidate can't change them in the browser
+- Limits on sign-ups, applications and AI use, a hidden anti-bot field on forms, and a daily cap on AI requests
+
+**For the site owner**
+- `#/admin` (opens with `ADMIN_TOKEN`): the Contact inbox, a list of server and site errors, and usage counts, with a note on Railway's plans
+- Optional error alerts by email (`ALERT_EMAIL`), sent the first time each new problem happens
 
 ## Tech stack
 
@@ -81,8 +92,9 @@ Deployment steps are in [DEPLOY.md](DEPLOY.md).
 
 ## Testing
 
-- Frontend: `npm test` runs 32 tests that click through the main page and job board, the careers site, the application and interview, company sign-up, candidate review and the Arabic interface.
-- Backend: 84 API checks (accounts, roles, signed scores, data separation between companies, rate limits) run against PostgreSQL and SQLite, plus a full end-to-end run of the production build against the real server.
+- Frontend: `npm test` runs 79 tests that click through the main page and job board, the careers site, the application and interview, company sign-up and email confirmation, candidate review and hiring stages, teams, the AI job writer, sharing, the admin page and the Arabic interface.
+- Backend: API checks for accounts, roles, signed scores, data separation between companies, rate limits, teams, emails and password reset, run against PostgreSQL and SQLite (`backend/tests`), plus full end-to-end runs of the production build against the real server.
+- Share links: `node scripts/test-share-function.mjs <api>` checks the link preview function against a running server.
 
 ## License
 

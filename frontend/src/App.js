@@ -17,7 +17,7 @@ import InfoPage from "./pages/InfoPage";
 import ContactPage from "./pages/ContactPage";
 import AdminPage from "./pages/AdminPage";
 import WelcomePage from "./pages/WelcomePage";
-import { ForgotPasswordPage, LoginPage, ResetPasswordPage, SignupPage } from "./pages/AuthPages";
+import { ForgotPasswordPage, JoinTeamPage, LoginPage, ResetPasswordPage, SignupPage, VerifyEmailPage } from "./pages/AuthPages";
 import HrApp from "./pages/hr/HrApp";
 import NotFound from "./pages/NotFound";
 
@@ -158,6 +158,8 @@ function Routes() {
   if (route.name === "login") return <LoginPage onSignedIn={signedIn} onTryDemo={tryDemo} notice={notice} />;
   if (route.name === "forgot") return <ForgotPasswordPage />;
   if (route.name === "reset") return <ResetPasswordPage token={route.token} onSignedIn={signedIn} />;
+  if (route.name === "verify") return <VerifyEmailPage token={route.token} signedIn={session?.kind === "company"} />;
+  if (route.name === "join") return <JoinTeamPage token={route.token} onSignedIn={signedIn} />;
   if (route.name === "info") return <InfoPage name={route.page} />;
   if (route.name === "contact") return <ContactPage kind={route.kind} companySlug={route.company} reference={route.ref} demoCompanyName={demoCompany.name} />;
   if (route.name === "admin") return <AdminPage />;

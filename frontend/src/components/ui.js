@@ -215,6 +215,8 @@ export function StatusBadge({ status }) {
   const map = {
     new: { cls: "badge-neutral", label: t("New") },
     shortlisted: { cls: "badge-strong", label: t("Shortlisted") },
+    interview: { cls: "badge-stage", label: t("Interview") },
+    offer: { cls: "badge-stage", label: t("Offer") },
     rejected: { cls: "badge-low", label: t("Rejected") },
     hired: { cls: "badge-hired", label: t("Hired") },
   };

@@ -1015,3 +1015,55 @@ section h4 > svg { vertical-align: -2px; margin-inline-end: 4px; }
   .table .col-score { min-width: 96px; }
 }
 .req-none { display: block; margin-top: 2px; }
+
+/* ===== Hiring stages: board, steps, team, sharing (Dec 2026) ===== */
+.badge-stage { background: var(--primary-50); color: var(--primary-600); border-color: var(--primary-100); }
+.view-toggle { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.stage-bar { margin: 16px 0 6px; }
+.stage-bar-label { display: block; margin-bottom: 6px; }
+.stage-steps { display: flex; flex-wrap: wrap; gap: 6px; }
+.stage-step { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2); font: inherit; font-size: 0.88rem; cursor: pointer; }
+.stage-step:hover:not(:disabled) { border-color: var(--primary); color: var(--primary-600); }
+.stage-step:focus-visible { outline: none; box-shadow: var(--focus); }
+.stage-step.is-done { background: var(--primary-50); border-color: var(--primary-100); color: var(--primary-600); }
+.stage-step.is-current { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+.stage-step.stage-reject.is-current { background: var(--low); border-color: var(--low); }
+.stage-step:disabled { opacity: 0.7; cursor: default; }
+.stage-note { margin: 8px 0 0; }
+.stage-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(168px, 1fr); gap: 10px; overflow-x: auto; padding-bottom: 8px; }
+.stage-col { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; min-height: 160px; transition: border-color .15s, background .15s; }
+.stage-col.is-drop { border-color: var(--primary); background: var(--primary-50); }
+.stage-col-head { display: flex; align-items: center; justify-content: space-between; margin: 2px 4px 10px; font-size: 0.95rem; }
+.stage-col-rejected .stage-col-head { color: var(--low); }
+.stage-col-hired .stage-col-head { color: var(--good); }
+.stage-cards { display: grid; gap: 8px; }
+.stage-empty { margin: 4px; }
+.stage-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px; box-shadow: var(--shadow-sm); cursor: grab; display: grid; gap: 8px; }
+.stage-card.is-moving { opacity: 0.6; }
+.stage-card-open { display: flex; gap: 8px; align-items: center; background: none; border: 0; padding: 0; text-align: start; font: inherit; color: inherit; cursor: pointer; min-width: 0; }
+.stage-card-open:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 6px; }
+.stage-card-text { display: grid; min-width: 0; }
+.stage-card-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-select { width: 100%; }
+@media (max-width: 640px) { .stage-board { grid-auto-columns: 82%; } }
+.alert-success { background: var(--good-50); color: var(--good); border: 1px solid #a7f3d0; }
+.hp-field { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; opacity: 0; pointer-events: none; }
+.verify-banner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; padding: 10px 14px; margin-bottom: 16px; border-radius: var(--radius-sm); background: var(--fair-50); color: var(--fair); border: 1px solid #fde68a; font-size: 0.92rem; }
+.verify-banner > span { display: inline-flex; gap: 8px; align-items: center; }
+.team-panel h2, .settings h2 svg { vertical-align: -2px; }
+.team-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.team-list li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.team-list li > span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.writer-cta { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.writer-cta svg { vertical-align: -2px; }
+.writer { border: 1px dashed var(--border-strong); border-radius: var(--radius); padding: 12px 14px; background: var(--surface-2); display: grid; gap: 10px; }
+.writer .field, .writer p { margin: 0; }
+.writer-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.share-buttons { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.share-buttons.center-actions { justify-content: center; }
+.share-row { display: grid; gap: 6px; }
+.admin-tabs { margin-bottom: 16px; }
+.admin-tabs svg { vertical-align: -2px; }
+.problem-msg { max-width: 520px; overflow-wrap: anywhere; }
+.usage-note h3 { margin: 0; }
+.usage-note p { margin: 0; }

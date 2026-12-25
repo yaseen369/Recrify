@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from "react";
-import { FiAlertTriangle, FiDownload, FiFileText, FiGrid, FiSearch, FiTrash2, FiUploadCloud, FiUsers } from "react-icons/fi";
+import { FiAlertTriangle, FiColumns, FiDownload, FiFileText, FiGrid, FiList, FiSearch, FiTrash2, FiUploadCloud, FiUsers } from "react-icons/fi";
 import { ConfirmDialog, EmptyState, ScoreBar, StatusBadge, TierBadge } from "../../components/ui";
 import { useToast } from "../../components/Toasts";
 import { downloadDocument } from "../../lib/api";
 import { ensureArray } from "../../lib/core";
 import { downloadCsv } from "../../lib/csv";
-import { formatDate, initials, questionsFor, realEmail } from "../../lib/jobs";
+import { STAGES, formatDate, initials, questionsFor, realEmail, stageLabel } from "../../lib/jobs";
+import { useMoveStage } from "./stages";
 import { t, useI18n } from "../../lib/i18n";
 import BulkUpload from "./BulkUpload";
 import { useRanking } from "./useRanking";
@@ -34,18 +35,17 @@ export function rankingReportBody(job, ranked) {
   };
 }
 
-const STATUS_FILTERS = ["all", "new", "shortlisted", "hired", "rejected"];
+const STATUS_FILTERS = ["all", ...STAGES];
 
 // One row per candidate, for Excel and CSV.
 export function rankingSheet(job, list) {
-  const decision = { new: "New", shortlisted: "Shortlisted", rejected: "Rejected", hired: "Hired" };
-  const headers = [t("Rank"), t("Name"), t("Email"), t("Phone"), t("Decision"), t("Final score"), t("Resume"), t("Interview"),
+  const headers = [t("Rank"), t("Name"), t("Email"), t("Phone"), t("Stage"), t("Final score"), t("Resume"), t("Interview"),
     t("Requirements met"), t("Missing must-haves"), t("Strengths"), t("Gaps"), t("Questions to ask"), t("Source"), t("Applied"), t("Notes")];
   const rows = list.map((a) => {
     const reqs = ensureArray(a.ats?.requirements);
     const met = reqs.filter((r) => r.met === "yes").length;
     return [
-      a.rank, a.candidateName, realEmail(a), a.candidatePhone || "", t(decision[a.status || "new"]),
+      a.rank, a.candidateName, realEmail(a), a.candidatePhone || "", stageLabel(a.status || "new"),
       a.computedFinalScore, Math.round(a.resumeScore ?? 0), a.cvOnly ? t("Not yet") : a.computedInterviewScore,
       reqs.length ? `${met}/${reqs.length}` : "", ensureArray(a.ats?.must_have_missing).join("; "),
       ensureArray(a.ats?.strengths).join("; "), ensureArray(a.ats?.weaknesses).join("; "), questionsFor(a).join(" | "),
@@ -70,7 +70,15 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
   const [busy, setBusy] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [view, setView] = useState(() => { try { return localStorage.getItem("recrify.candidatesView") || "list"; } catch { return "list"; } });
+  const [dragId, setDragId] = useState(null);
+  const [dropOn, setDropOn] = useState("");
+  const { move, moving } = useMoveStage(ws);
   const { lang } = useI18n();
+  function pickView(v) {
+    setView(v);
+    try { localStorage.setItem("recrify.candidatesView", v); } catch { /* private mode */ }
+  }
 
   const counts = useMemo(() => {
     const c = {};
@@ -79,7 +87,8 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
   }, [applications]);
 
   const statusCounts = useMemo(() => {
-    const c = { all: ranked.length, new: 0, shortlisted: 0, hired: 0, rejected: 0 };
+    const c = { all: ranked.length };
+    for (const s of STAGES) c[s] = 0;
     for (const a of ranked) c[a.status || "new"] = (c[a.status || "new"] || 0) + 1;
     return c;
   }, [ranked]);
@@ -142,13 +151,17 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
     }
   }
 
-  const statusLabel = { all: t("All"), new: t("New"), shortlisted: t("Shortlisted"), hired: t("Hired"), rejected: t("Rejected") };
+  const statusLabel = (s) => (s === "all" ? t("All") : stageLabel(s));
 
   return (
     <div className="stack-lg">
       <div className="section-toolbar wrap">
         <JobPicker jobs={jobs} job={job} onSelect={onSelectJob} counts={counts} />
         <div className="toolbar-group">
+          <div className="view-toggle" role="group" aria-label={t("View")}>
+            <button type="button" className={`btn btn-sm ${view === "list" ? "btn-primary" : "btn-ghost"}`} aria-pressed={view === "list"} onClick={() => pickView("list")}><FiList /> {t("List")}</button>
+            <button type="button" className={`btn btn-sm ${view === "board" ? "btn-primary" : "btn-ghost"}`} aria-pressed={view === "board"} onClick={() => pickView("board")}><FiColumns /> {t("Board")}</button>
+          </div>
           <div className="search-input small-search">
             <FiSearch aria-hidden="true" />
             <input type="search" placeholder={t("Search candidates")} aria-label={t("Search candidates")} value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -172,11 +185,11 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
         </div>
       </div>
 
-      {ranked.length > 0 && (
+      {ranked.length > 0 && view === "list" && (
         <div className="filter-tabs" role="tablist" aria-label={t("Filter by decision")}>
           {STATUS_FILTERS.map((s) => (
             <button key={s} role="tab" aria-selected={status === s} className={`filter-tab ${status === s ? "is-active" : ""}`} onClick={() => setStatus(s)}>
-              {statusLabel[s]} <span className="nav-count">{statusCounts[s] || 0}</span>
+              {statusLabel(s)} <span className="nav-count">{statusCounts[s] || 0}</span>
             </button>
           ))}
         </div>
@@ -186,6 +199,46 @@ export default function CandidatesSection({ ws, job, onSelectJob }) {
         <EmptyState icon={<FiUsers />} title={t("No applicants yet")} action={<button className="btn btn-primary" onClick={() => setBulkOpen(true)}><FiUploadCloud /> {t("Upload CVs")}</button>}>
           {t("Applicants for {title} appear here as soon as they finish their interview. Share the role's link, or upload CVs you already have.", { title: job.title })}
         </EmptyState>
+      ) : view === "board" ? (
+        <div className="stage-board" aria-label={t("Hiring board")}>
+          {STAGES.map((stage) => {
+            const q = query.trim().toLowerCase();
+            const cards = withRank.filter((a) => (a.status || "new") === stage && (!q || `${a.candidateName} ${a.candidateEmail} ${a.candidatePhone || ""}`.toLowerCase().includes(q)));
+            return (
+              <section key={stage} className={`stage-col stage-col-${stage} ${dropOn === stage ? "is-drop" : ""}`} aria-label={stageLabel(stage)}
+                onDragOver={(e) => { if (dragId || Array.from(e.dataTransfer?.types || []).includes("text/plain")) { e.preventDefault(); setDropOn(stage); } }}
+                onDragLeave={() => setDropOn((d) => (d === stage ? "" : d))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  let id = dragId;
+                  try { id = id || e.dataTransfer.getData("text/plain"); } catch { /* old browsers */ }
+                  const app = withRank.find((a) => a.id === id);
+                  setDragId(null); setDropOn("");
+                  if (app) move(app, stage);
+                }}>
+                <h3 className="stage-col-head">{stageLabel(stage)} <span className="nav-count">{cards.length}</span></h3>
+                <div className="stage-cards">
+                  {cards.length === 0 && <p className="muted small stage-empty">{t("No one here yet")}</p>}
+                  {cards.map((a) => (
+                    <article key={a.id} className={`stage-card ${moving === a.id ? "is-moving" : ""}`} draggable onDragStart={(e) => { setDragId(a.id); e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", a.id); } catch { /* old browsers */ } }} onDragEnd={() => { setDragId(null); setDropOn(""); }}>
+                      <button type="button" className="stage-card-open" onClick={() => setOpenId(a.id)} aria-label={t("Open {name}", { name: a.candidateName })}>
+                        <span className="avatar avatar-sm" aria-hidden="true">{initials(a.candidateName)}</span>
+                        <span className="stage-card-text">
+                          <strong dir="auto">{a.candidateName}</strong>
+                          <span className="muted small">{t("#{n} · score {s}", { n: a.rank, s: a.computedFinalScore ?? 0 })}{a.cvOnly ? ` · ${t("CV only")}` : ""}</span>
+                        </span>
+                      </button>
+                      <label className="visually-hidden" htmlFor={`stage-${a.id}`}>{t("Move {name} to", { name: a.candidateName })}</label>
+                      <select id={`stage-${a.id}`} className="input select-sm stage-select" value={a.status || "new"} onChange={(e) => move(a, e.target.value)} disabled={moving === a.id}>
+                        {STAGES.map((s2) => <option key={s2} value={s2}>{stageLabel(s2)}</option>)}
+                      </select>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
       ) : visible.length === 0 ? (
         <EmptyState icon={<FiSearch />} title={t("No candidates match")} action={<button className="btn btn-ghost" onClick={() => { setQuery(""); setStatus("all"); }}>{t("Show all")}</button>} />
       ) : (

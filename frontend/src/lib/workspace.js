@@ -141,7 +141,7 @@ export function useDemoStore() {
 // ---------- company account: data on the server ----------
 export function useCompanyWorkspace(session, onSignedOut) {
   const token = session?.token;
-  const [state, setState] = useState({ loading: Boolean(token), error: null, company: session?.company || null, jobs: [], applications: [], sourced: [] });
+  const [state, setState] = useState({ loading: Boolean(token), error: null, company: session?.company || null, jobs: [], applications: [], sourced: [], team: [] });
   const signedOutRef = useRef(onSignedOut);
   useEffect(() => { signedOutRef.current = onSignedOut; }, [onSignedOut]);
 
@@ -155,7 +155,7 @@ export function useCompanyWorkspace(session, onSignedOut) {
     setState((s) => ({ ...s, loading: true, error: null }));
     try {
       const data = await accountApi.workspace(token);
-      setState({ loading: false, error: null, company: data.company, jobs: data.jobs || [], applications: data.applications || [], sourced: data.sourced || [] });
+      setState({ loading: false, error: null, company: data.company, jobs: data.jobs || [], applications: data.applications || [], sourced: data.sourced || [], team: data.team || [] });
     } catch (e) {
       if (e?.status === 401) { signedOutRef.current?.("expired"); return; }
       setState((s) => ({ ...s, loading: false, error: e }));
@@ -163,7 +163,7 @@ export function useCompanyWorkspace(session, onSignedOut) {
   }, [token]);
 
   useEffect(() => {
-    if (!token) setState({ loading: false, error: null, company: null, jobs: [], applications: [], sourced: [] });
+    if (!token) setState({ loading: false, error: null, company: null, jobs: [], applications: [], sourced: [], team: [] });
     else reload();
   }, [token, reload]);
 
@@ -172,7 +172,7 @@ export function useCompanyWorkspace(session, onSignedOut) {
     if (!token) return;
     try {
       const data = await accountApi.workspace(token);
-      setState((s) => ({ ...s, loading: false, error: null, company: data.company, jobs: data.jobs || [], applications: data.applications || [], sourced: data.sourced || [] }));
+      setState((s) => ({ ...s, loading: false, error: null, company: data.company, jobs: data.jobs || [], applications: data.applications || [], sourced: data.sourced || [], team: data.team || [] }));
     } catch (e) {
       if (e?.status === 401) signedOutRef.current?.("expired");
     }
@@ -226,9 +226,9 @@ export function useCompanyWorkspace(session, onSignedOut) {
       let before = null;
       setState((s) => ({ ...s, applications: s.applications.map((a) => { if (a.id !== id) return a; before = a; return { ...a, ...patch }; }) }));
       try {
-        const { application } = await accountApi.updateApplication(token, id, patch);
+        const { application, emailed } = await accountApi.updateApplication(token, id, patch);
         setState((s) => ({ ...s, applications: s.applications.map((a) => (a.id === id ? application : a)) }));
-        return application;
+        return { ...application, emailed: Boolean(emailed) };
       } catch (e) {
         if (before) setState((s) => ({ ...s, applications: s.applications.map((a) => (a.id === id ? before : a)) }));
         return handleError(e);
@@ -261,6 +261,22 @@ export function useCompanyWorkspace(session, onSignedOut) {
       setState((s) => ({ ...s, company }));
       return company;
     },
+    async resendVerification() {
+      const res = await accountApi.resendVerification(token).catch(handleError);
+      if (res.verified) setState((s) => ({ ...s, company: s.company ? { ...s.company, emailVerified: true } : s.company }));
+      return res;
+    },
+    async invite(email, language) {
+      const res = await accountApi.invite(token, { email, language }).catch(handleError);
+      return res;
+    },
+    async removeMember(id) {
+      await accountApi.removeMember(token, id).catch(handleError);
+      setState((s) => ({ ...s, team: (s.team || []).filter((m) => m.id !== id) }));
+    },
+    async draftJob(notes, language) {
+      return accountApi.draftJob(token, { notes, language }).catch(handleError);
+    },
   }), [token, handleError]);
 
   return { ...state, reload, refresh, actions };
@@ -286,4 +302,12 @@ export function contactFromText(text) {
 export function nameFromFile(name) {
   const stem = String(name || "").replace(/\.[^.]+$/, "").replace(/\b(cv|resume|curriculum vitae)\b/gi, " ").replace(/[_\-.]+/g, " ");
   return stem.split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(" ").slice(0, 120);
+}
+
+// A role link for social sharing. On the hosted site, /j/<company>/<role> answers link-preview bots with the
+// role's title and company (a Cloudflare Pages Function), then sends people on to the role page.
+export function shareUrl(slug, jobId) {
+  const host = window.location.hostname || "";
+  if (!jobId || !/\.pages\.dev$|^recrify\./i.test(host)) return careersUrl(slug, jobId);
+  return `${window.location.origin}/j/${encodeURIComponent(slug)}/${encodeURIComponent(jobId)}`;
 }
