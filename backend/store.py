@@ -43,6 +43,8 @@ jobs = Table(
     Column("status", String(20), nullable=False, default="open"),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
+    # Key requirements the company picked: [{"text", "mustHave", "weight"}], as JSON.
+    Column("criteria", Text, nullable=False, default="[]", server_default="[]"),
 )
 
 applications = Table(
@@ -167,7 +169,17 @@ def engine():
                 cur.execute("PRAGMA foreign_keys=ON")
                 cur.close()
         metadata.create_all(_engine)
+        _add_missing_columns(_engine)
     return _engine
+
+
+def _add_missing_columns(eng):
+    """create_all doesn't change tables that already exist, so new columns are added here."""
+    from sqlalchemy import inspect, text
+    have = {c["name"] for c in inspect(eng).get_columns("recrify_jobs")}
+    if "criteria" not in have:
+        with eng.begin() as c:
+            c.execute(text("ALTER TABLE recrify_jobs ADD COLUMN criteria TEXT NOT NULL DEFAULT '[]'"))
 
 
 def reset_engine_for_tests():
@@ -223,6 +235,7 @@ def job_out(row):
         "id": row["id"], "title": row["title"], "requirements": row["requirements"],
         "questionCount": int(row["question_count"]), "weightResume": wr,
         "weightInterview": round(1 - wr, 4), "status": row["status"],
+        "criteria": clean_criteria(_loads(row.get("criteria"), [])),
         "createdAt": _iso(row["created_at"]), "updatedAt": _iso(row["updated_at"]),
     }
 
@@ -333,11 +346,32 @@ def get_job(company_id, job_id):
         return _one(c, select(jobs).where(jobs.c.id == job_id, jobs.c.company_id == company_id))
 
 
-def create_job(company_id, *, title, requirements, question_count, weight_resume, status="open"):
+def clean_criteria(items):
+    """Key requirements in one safe shape: at most 12, each with text, mustHave and a weight of 1, 2 or 3."""
+    out, seen = [], set()
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, str):
+            item = {"text": item}
+        if not isinstance(item, dict):
+            continue
+        text_ = " ".join(str(item.get("text") or "").split())[:200]
+        if len(text_) < 2 or text_.lower() in seen:
+            continue
+        seen.add(text_.lower())
+        try:
+            weight = int(item.get("weight") or 1)
+        except (TypeError, ValueError):
+            weight = 1
+        out.append({"text": text_, "mustHave": bool(item.get("mustHave")), "weight": min(3, max(1, weight))})
+    return out[:12]
+
+
+def create_job(company_id, *, title, requirements, question_count, weight_resume, status="open", criteria=None):
     t = now()
     row = {
         "id": _new_id("job"), "company_id": company_id, "title": title, "requirements": requirements,
         "question_count": question_count, "weight_resume": weight_resume, "status": status,
+        "criteria": json.dumps(clean_criteria(criteria or []), ensure_ascii=False),
         "created_at": t, "updated_at": t,
     }
     with engine().begin() as c:
@@ -346,7 +380,9 @@ def create_job(company_id, *, title, requirements, question_count, weight_resume
 
 
 def update_job(company_id, job_id, **fields):
-    allowed = {k: v for k, v in fields.items() if k in ("title", "requirements", "question_count", "weight_resume", "status")}
+    allowed = {k: v for k, v in fields.items() if k in ("title", "requirements", "question_count", "weight_resume", "status", "criteria")}
+    if "criteria" in allowed:
+        allowed["criteria"] = json.dumps(clean_criteria(allowed["criteria"]), ensure_ascii=False)
     if allowed:
         allowed["updated_at"] = now()
         with engine().begin() as c:

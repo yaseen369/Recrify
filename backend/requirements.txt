@@ -46,3 +46,7 @@ PyPDF2==3.0.1
 python-multipart==0.0.20
 python-dotenv==1.0.1
 websockets==15.0.1
+pymupdf==2.3
+pytesseract==0.3.13
+pillow==13.0.0
+openpyxl==3.1.5

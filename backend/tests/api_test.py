@@ -16,7 +16,9 @@ form = {"job_role": "Backend Developer", "language": "en-US", "job_description":
 r = c.post("/upload_resume", data=form, files={"file": ("cv.txt", RESUME.encode())})
 j = r.json() if r.status_code == 200 else {}
 ev = j.get("evaluation", {})
-check("upload: score '78%' normalised to 78", ev.get("match_score") == 78, j)
+check("upload: AI score '78%' normalised to 78", ev.get("ai_score") == 78, j)
+# with no key requirements set, the resume score is half the AI's score and half the share of requirements met
+check("upload: resume score blends the AI score with the requirements met (64)", ev.get("match_score") == 64 and ev.get("score_method") == "blend", j)
 check("upload: requirements explained (yes/no/partly, junk dropped)", [x["met"] for x in ev.get("requirements", [])] == ["yes", "no", "partly"], ev)
 check("upload: summary + strengths + gaps present", ev.get("summary") and ev.get("strengths") and ev.get("weaknesses"), ev)
 check("upload: signed resume token returned", isinstance(j.get("resume_token"), str) and "." in j.get("resume_token", ""), j.keys())
@@ -158,7 +160,7 @@ forged = base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("="
 r = c.post(url, json={**body, "interviewToken": forged}); check("apply: edited interview score rejected", r.status_code == 400, r.text)
 r = c.post(url, json={**body, "interviewToken": RTOK}); check("apply: resume token can't pose as interview token", r.status_code == 400, r.text)
 r = c.post(url, json=body)
-check("apply: accepted, final = 78*0.6 + 39*0.4 = 62", r.status_code == 200 and r.json()["finalScore"] == 62 and r.json()["resumeScore"] == 78 and r.json()["interviewScore"] == 39, r.text)
+check("apply: accepted, final = 64*0.6 + 39*0.4 = 54", r.status_code == 200 and r.json()["finalScore"] == 54 and r.json()["resumeScore"] == 64 and r.json()["interviewScore"] == 39, r.text)
 CODE = r.json().get("publicCode", "")
 r = c.post(url, json={**body, "email": "jane@example.com"}); check("apply: same person twice -> 409", r.status_code == 409, r.text)
 ws_data = c.get("/api/workspace", headers=auth(TA)).json()

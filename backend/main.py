@@ -6,7 +6,7 @@ import httpx
 from dotenv import load_dotenv
 from datetime import datetime
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form, Request
+from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -18,7 +18,7 @@ from docx import Document
 from docx.shared import Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from PyPDF2 import PdfReader
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import base64
 import tempfile
 import re
@@ -27,8 +27,9 @@ import unicodedata
 
 from security import AUTH_SECRET_SET, RateLimiter, client_ip, sign
 import mailer
+import ocr
 import store
-from accounts import router as accounts_router, text_hash
+from accounts import router as accounts_router, text_hash, criteria_hash, current_company
 
 
 load_dotenv()
@@ -406,6 +407,7 @@ async def health():
         "natural_voice_model": TTS_MODEL if TTS_ENABLED else None,
         "admin_inbox": len((os.getenv("ADMIN_TOKEN") or "").strip()) >= 16,
         "password_reset_email": mailer.configured(),
+        "scanned_cvs": ocr.available(),
     }
 
 
@@ -518,7 +520,116 @@ def normalize_evaluation(ev) -> dict:
         "requirements": reqs[:12],
         "keywords_matched": _str_list(ev.get("keywords_matched"), 15, 60),
         "keywords_missing": _str_list(ev.get("keywords_missing"), 15, 60),
+        "interview_questions": _str_list(ev.get("interview_questions") or ev.get("questions"), 5, 300),
+        "candidate_name": _clip(ev.get("candidate_name"), 120),
     }
+
+
+MET_VALUE = {"yes": 1.0, "partly": 0.5, "no": 0.0}
+MUST_HAVE_CAP = 35
+
+
+def apply_criteria(evaluation: dict, criteria: list) -> dict:
+    """Works out the resume score from the requirement checks, so the same CV gets the same score.
+
+    With the company's key requirements: a weighted share of what's met (met = 1, partly = 0.5),
+    and a missing must-have caps the score at 35. Without them: the AI's overall score and the
+    share of its own requirement checks, half each.
+    """
+    ev = dict(evaluation)
+    reqs = list(ev.get("requirements") or [])
+    ai_score = int(ev.get("match_score") or 0)
+    ev["ai_score"] = ai_score
+    if criteria:
+        by_text = {r["requirement"].strip().lower(): r for r in reqs}
+        checked = []
+        for i, c in enumerate(criteria):
+            r = by_text.get(c["text"].strip().lower()) or (reqs[i] if i < len(reqs) else None) or {}
+            checked.append({"requirement": c["text"], "met": r.get("met", "no"), "evidence": r.get("evidence", ""),
+                            "mustHave": bool(c.get("mustHave")), "weight": int(c.get("weight") or 1)})
+        total = sum(r["weight"] for r in checked) or 1
+        score = round(100 * sum(r["weight"] * MET_VALUE.get(r["met"], 0) for r in checked) / total)
+        missing = [r["requirement"] for r in checked if r["mustHave"] and r["met"] == "no"]
+        if missing:
+            score = min(score, MUST_HAVE_CAP)
+        ev.update({"requirements": checked, "must_have_missing": missing, "score_method": "criteria", "match_score": score})
+    else:
+        if reqs:
+            share = 100 * sum(MET_VALUE.get(r.get("met"), 0) for r in reqs) / len(reqs)
+            ev["match_score"] = max(0, min(100, round(0.5 * ai_score + 0.5 * share)))
+        ev.update({"must_have_missing": [], "score_method": "blend"})
+    return ev
+
+
+def _parse_criteria(raw) -> list:
+    try:
+        items = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw or [])
+    except Exception:
+        items = []
+    return store.clean_criteria(items)
+
+
+async def review_resume(text: str, job_role: str, job_description: str, criteria: list, language: str) -> dict:
+    """Asks the AI to check a resume against a role and returns the review with a steady score."""
+    lang_name = language_name(language)
+    job_description = (job_description or "")[:20000]
+    if criteria:
+        lines = "\n".join(f'{i + 1}. {c["text"]}' + (" (must-have)" if c["mustHave"] else "") for i, c in enumerate(criteria))
+        req_rule = (
+            '- "requirements": check exactly these requirements set by the company, in this order, copying each requirement\'s text exactly:\n'
+            f"{lines}\n"
+            '  Give each as {"requirement": the text, "met": "yes" or "partly" or "no", "evidence": a short quote or fact from the resume that shows it, or "" if none}.'
+        )
+    else:
+        req_rule = ('- "requirements": the 4-8 most important requirements from the job, each as {"requirement": short text, '
+                    '"met": "yes" or "partly" or "no", "evidence": a short quote or fact from the resume that shows it, or "" if none}.')
+    prompt = f"""
+You are an experienced recruiter. Compare the candidate's resume with the job below and explain your judgement so a hiring manager can check it.
+The resume may be written in any language (for example Arabic or English); read it in its own language.
+Write every text value in {lang_name}. {FAIRNESS_RULE}
+Be consistent: judge each requirement only by clear evidence in the resume, so the same resume always gets the same result.
+
+Job title: {job_role[:200]}
+Job description:
+{job_description}
+
+Resume:
+{text}
+
+Return a JSON object with exactly these keys:
+- "match_score": integer 0-100, how well the resume fits the job's requirements. 80+ means most key requirements are clearly met with evidence; 50-79 means some are met; below 50 means few are met.
+- "summary": 2-3 sentences explaining the score.
+- "strengths": 3-5 short points about what fits the job.
+- "weaknesses": 2-5 short points about gaps or missing requirements.
+{req_rule}
+- "keywords_matched": important job keywords found in the resume.
+- "keywords_missing": important job keywords not found in the resume.
+- "qualification_assessment": one sentence on whether the candidate looks qualified.
+- "interview_questions": 3-5 short interview questions for this candidate that check their gaps or anything the resume leaves unclear.
+- "candidate_name": the candidate's name as written at the top of the resume, or "" if none (used only to label the record, never for judging).
+Only use evidence that is really in the resume. Return valid JSON only.
+"""
+    raw = await hf_generate_json(prompt, max_new_tokens=2000, temperature=0)
+    return apply_criteria(normalize_evaluation(raw), criteria)
+
+
+SCAN_HINT = "This looks like a scanned CV, and the server can't read scans right now. Please upload a PDF or Word file with selectable text."
+
+
+def extract_resume_text(path: str, ext: str, data: bytes) -> tuple[str, bool]:
+    """Returns the resume's text and whether it was read from a scan (OCR)."""
+    if ext in ocr.IMAGE_TYPES:
+        return ocr.image_bytes_to_text(data), True
+    if ext == "pdf":
+        text = extract_text_from_pdf(path)
+        if len(re.sub(r"\s+", "", text or "")) < 80:
+            scanned = ocr.pdf_to_text(path)
+            if len(scanned.strip()) > len((text or "").strip()):
+                return scanned, True
+        return text, False
+    if ext == "docx":
+        return extract_text_from_docx(path), False
+    return read_text_file(path), False
 
 
 def read_text_file(path):
@@ -550,7 +661,8 @@ async def upload_resume(
     file: UploadFile = File(...),
     job_role: str = Form(...),
     language: str = Form(...),
-    job_description: str = Form(...)
+    job_description: str = Form(...),
+    criteria: str = Form(""),
 ):
     """
     Receives a resume (PDF, DOCX, TXT), extracts the text and asks the AI to compare it with the role.
@@ -566,8 +678,8 @@ async def upload_resume(
     temp_file_path = None
 
     try:
-        if file_extension not in ("pdf", "docx", "txt"):
-            raise HTTPException(status_code=400, detail="Unsupported file type. Please upload PDF, DOCX, or TXT.")
+        if file_extension not in ("pdf", "docx", "txt") + ocr.IMAGE_TYPES:
+            raise HTTPException(status_code=400, detail="Unsupported file type. Please upload PDF, DOCX, TXT or a photo (JPG, PNG).")
         file_bytes = await file.read()
         if len(file_bytes) > MAX_UPLOAD_MB * 1024 * 1024:
             raise HTTPException(status_code=413, detail=f"Resume file is too large. The limit is {MAX_UPLOAD_MB:g} MB.")
@@ -575,48 +687,22 @@ async def upload_resume(
         with open(temp_file_path, "wb") as buffer:
             buffer.write(file_bytes)
 
-        if file_extension == "pdf":
-            extracted_text = extract_text_from_pdf(temp_file_path)
-        elif file_extension == "docx":
-            extracted_text = extract_text_from_docx(temp_file_path)
-        else:
-            extracted_text = read_text_file(temp_file_path)
+        extracted_text, scanned = await run_in_threadpool(extract_resume_text, temp_file_path, file_extension, file_bytes)
         extracted_text = tidy_extracted_text(extracted_text)[:MAX_RESUME_CHARS]
 
         if not extracted_text.strip():
+            if (file_extension in ocr.IMAGE_TYPES or file_extension == "pdf") and not ocr.available():
+                raise HTTPException(status_code=400, detail=SCAN_HINT)
             raise HTTPException(status_code=400, detail="Could not extract text from the resume. The file might be empty, image-based, or corrupted.")
 
-        lang_name = language_name(language)
-        job_description = (job_description or "")[:20000]
-        prompt = f"""
-You are an experienced recruiter. Compare the candidate's resume with the job below and explain your judgement so a hiring manager can check it.
-The resume may be written in any language (for example Arabic or English); read it in its own language.
-Write every text value in {lang_name}. {FAIRNESS_RULE}
-
-Job title: {job_role[:200]}
-Job description:
-{job_description}
-
-Resume:
-{extracted_text}
-
-Return a JSON object with exactly these keys:
-- "match_score": integer 0-100, how well the resume fits the job's requirements. 80+ means most key requirements are clearly met with evidence; 50-79 means some are met; below 50 means few are met.
-- "summary": 2-3 sentences explaining the score.
-- "strengths": 3-5 short points about what fits the job.
-- "weaknesses": 2-5 short points about gaps or missing requirements.
-- "requirements": the 4-8 most important requirements from the job, each as {{"requirement": short text, "met": "yes" or "partly" or "no", "evidence": a short quote or fact from the resume that shows it, or "" if none}}.
-- "keywords_matched": important job keywords found in the resume.
-- "keywords_missing": important job keywords not found in the resume.
-- "qualification_assessment": one sentence on whether the candidate looks qualified.
-Only use evidence that is really in the resume. Return valid JSON only.
-"""
+        crit = _parse_criteria(criteria)
         logger.info("Calling the AI for the resume review.")
-        raw_evaluation = await hf_generate_json(prompt, max_new_tokens=1800, temperature=0.2)
-        evaluation = normalize_evaluation(raw_evaluation)
+        evaluation = await review_resume(extracted_text, job_role, job_description, crit, language)
+        evaluation["scanned"] = scanned
         token = sign("resume", {
             "score": evaluation["match_score"], "ats": evaluation, "text": extracted_text,
-            "jh": text_hash(job_description), "rh": text_hash(extracted_text),
+            "jh": text_hash((job_description or "")[:20000]), "rh": text_hash(extracted_text),
+            "ch": criteria_hash(crit),
         }, RESUME_TOKEN_TTL)
 
         return {
@@ -641,6 +727,140 @@ Only use evidence that is really in the resume. Return valid JSON only.
     finally:
         if temp_file_path and os.path.exists(temp_file_path):
             os.remove(temp_file_path)
+
+
+# --- Many CVs at once (company workspace) ---
+# The workspace sends a few files at a time, so 50+ CVs work without long requests or hitting AI limits.
+bulk_limiter = RateLimiter(int(os.getenv("BULK_CVS_PER_HOUR", "300")), 3600)
+EMAIL_IN_TEXT = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+PHONE_IN_TEXT = re.compile(r"(?:\+|00)?\d[\d \t\-().]{7,18}\d")
+NO_EMAIL_DOMAIN = "no-email.invalid"
+
+
+def contact_from_text(text: str) -> tuple[str, str]:
+    email = next((m.group(0).strip(".").lower() for m in EMAIL_IN_TEXT.finditer(text or "")), "")
+    phone = ""
+    for m in PHONE_IN_TEXT.finditer(text or ""):
+        digits = re.sub(r"\D", "", m.group(0))
+        if 8 <= len(digits) <= 15 and not re.fullmatch(r"(19|20)\d{2}(19|20)\d{2}", digits):
+            phone = re.sub(r"\s+", " ", m.group(0)).strip()
+            break
+    return email[:254], phone[:40]
+
+
+def name_from_file(filename: str) -> str:
+    stem = os.path.splitext(os.path.basename(filename or ""))[0]
+    stem = re.sub(r"(?i)\b(cv|resume|curriculum vitae|السيرة الذاتية)\b", " ", stem)
+    stem = re.sub(r"[_\-.]+", " ", stem)
+    return " ".join(stem.split()).title()[:120]
+
+
+@app.post("/api/jobs/{job_id}/cvs")
+async def bulk_add_cv(job_id: str, file: UploadFile = File(...), language: str = Form("en-US"), company=Depends(current_company)):
+    """Adds one CV to a role: reads it, scores it against the role and saves it as a candidate (no interview yet)."""
+    job = store.get_job(company["id"], job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="This role no longer exists.")
+    if not bulk_limiter.allow(company["id"]):
+        raise HTTPException(status_code=429, detail="You've uploaded a lot of CVs in the last hour. Please wait a little and try the rest again.")
+    filename = file.filename or "cv"
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in ("pdf", "docx", "txt") + ocr.IMAGE_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported file type. Please upload PDF, DOCX, TXT or a photo (JPG, PNG).")
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"This file is too large. The limit is {MAX_UPLOAD_MB:g} MB.")
+    path = os.path.join(tempfile.gettempdir(), f"bulk_cv_{os.urandom(8).hex()}.{ext}")
+    try:
+        with open(path, "wb") as fh:
+            fh.write(data)
+        try:
+            text, scanned = await run_in_threadpool(extract_resume_text, path, ext, data)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="This file couldn't be read. It may be damaged or protected.")
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+    text = tidy_extracted_text(text)[:MAX_RESUME_CHARS]
+    if not text.strip():
+        if (ext in ocr.IMAGE_TYPES or ext == "pdf") and not ocr.available():
+            raise HTTPException(status_code=400, detail=SCAN_HINT)
+        raise HTTPException(status_code=400, detail="No text could be found in this file.")
+    lang = language if language in LANGUAGE_NAMES else "en-US"
+    email, phone = contact_from_text(text)
+    # A CV that's already in this role isn't sent to the AI again.
+    if email and any((row.get("email") or "").lower() == email for row, _title in store.list_applications(company["id"], job_id)):
+        raise HTTPException(status_code=409, detail=f"{email} is already a candidate for this role.")
+    criteria = store.clean_criteria(store._loads(job.get("criteria"), []))
+    ev = await review_resume(text, job["title"], job["requirements"], criteria, lang)
+    name = ev.get("candidate_name") or name_from_file(filename) or "Candidate"
+    ev.update({"source": "upload", "file_name": filename[:200], "scanned": scanned})
+    score = int(ev["match_score"])
+    try:
+        row = store.create_application(company["id"], job_id, {
+            "name": name, "email": email or f"cv-{os.urandom(5).hex()}@{NO_EMAIL_DOMAIN}", "phone": phone,
+            "language": lang, "resume_score": score, "interview_score": 0, "final_score": score,
+            "ats": ev, "resume_text": text, "interviews": [], "interview_summary": "",
+        })
+    except store.Conflict:
+        raise HTTPException(status_code=409, detail=f"{email} is already a candidate for this role.")
+    return {"application": store.application_out(row, job["title"])}
+
+
+class SheetRequest(BaseModel):
+    job_title: str = Field(max_length=200)
+    language: str = "en"
+    headers: list[str] = Field(max_length=40)
+    rows: list[list] = Field(max_length=2000)
+
+
+@app.post("/generate_ranking_xlsx")
+async def generate_ranking_xlsx(body: SheetRequest):
+    """An Excel file of a role's ranked candidates (the workspace sends the rows it shows)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    def safe(v):
+        if v is None:
+            return ""
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return v
+        v = str(v)[:3000]
+        return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ranking"
+    rtl = (body.language or "").lower().startswith("ar")
+    ws.sheet_view.rightToLeft = rtl
+    ws.append([safe(h) for h in body.headers])
+    for r in body.rows:
+        ws.append([safe(v) for v in r[: len(body.headers)]])
+    head = PatternFill("solid", fgColor="11151F")
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = head
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+    for col in range(1, len(body.headers) + 1):
+        letter = get_column_letter(col)
+        longest = max((len(str(c.value or "")) for c in ws[letter][:200]), default=10)
+        ws.column_dimensions[letter].width = max(8, min(60, longest + 2))
+        for c in ws[letter][1:]:
+            c.alignment = Alignment(vertical="top", wrap_text=True)
+    ws.freeze_panes = "A2"
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    safe_title = re.sub(r"[^\w\- ]+", " ", body.job_title or "ranking", flags=re.UNICODE).strip() or "ranking"
+    ascii_name = re.sub(r"[^A-Za-z0-9\- ]+", "", safe_title).strip() or "ranking"
+    from urllib.parse import quote
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename=\"{ascii_name} - candidates.xlsx\"; filename*=UTF-8''{quote(safe_title + ' - candidates.xlsx')}",
+                 "Access-Control-Expose-Headers": "Content-Disposition"},
+    )
 
 
 # --- Interviewer voice (natural text-to-speech through Cloudflare Workers AI) ---
@@ -778,9 +998,20 @@ def _next_question_instruction(state):
         state["cv_questions_asked"] += 1
         return ("Ask a question that checks a specific skill or project from the resume, different from the previous question. "
                 "Start with something like 'You mention ... in your CV' and keep it to one question.")
+    focus = state.get("focus") or []
+    gap_question = (
+        "Ask one question that checks this point, which the resume doesn't clearly show: "
+        f"\"{focus[0]}\". Keep it friendly and practical, and don't say it is missing from the resume."
+    ) if focus else None
     if state["cv_questions_asked"] == 2 and state["general_questions_asked"] < 2:
         state["general_questions_asked"] += 1
+        if state["general_questions_asked"] == 2 and gap_question:
+            focus.pop(0)
+            return gap_question
         return "Ask a general interview question about how they would handle real work in this role (not about the resume)."
+    if gap_question:
+        focus.pop(0)
+        return gap_question
     return "Ask the next most useful interview question for this role, considering the job description and resume."
 
 
@@ -922,6 +1153,8 @@ async def websocket_endpoint(websocket: WebSocket):
                     state["job_description"] = _clip(data.get("jobDescription"), 20000)
                     state["resume_content"] = _clip(data.get("resumeContent"), MAX_RESUME_CHARS)
                     state["voice"] = bool(data.get("voice", False))
+                    # Gaps from the resume review (missing must-haves first), so the interview can check them.
+                    state["focus"] = _str_list(data.get("focusAreas"), 4, 200)
                     try:
                         q_count = int(data.get("questionCount") or 0)
                     except Exception:

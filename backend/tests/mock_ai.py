@@ -44,6 +44,22 @@ async def chat(acct: str, req: Request):
             return {"choices": [{"message": {"content": "no json here"}, "finish_reason": "stop"}]}
         if mode == "reject_format":
             return {"choices": [{"message": {"content": full}, "finish_reason": "stop"}]}
+    if '"match_score"' in p and "check exactly these requirements" in p:
+        # The company's key requirements: "met" when the requirement's first word is in the resume.
+        resume = p.split("Resume:", 1)[1].split("Return a JSON object", 1)[0].lower()
+        block = p.split("check exactly these requirements", 1)[1].split("Give each as", 1)[0]
+        items = [re.sub(r" \(must-have\)$", "", m.group(1).strip()) for m in re.finditer(r"^\s*\d+\. (.+)$", block, re.M)]
+        reqs = []
+        for it in items:
+            word = it.split()[0].lower()
+            met = "yes" if word in resume else ("partly" if word[:3] in resume else "no")
+            reqs.append({"requirement": it, "met": met, "evidence": it if met != "no" else ""})
+        name = re.search(r"^\s*([A-Z][a-z]+ [A-Z][a-z]+)\s*$", p.split("Resume:", 1)[1], re.M)
+        out = {"match_score": 66, "summary": "Checked against the company's list.", "strengths": ["Python"], "weaknesses": ["Some gaps"],
+               "requirements": reqs, "keywords_matched": [], "keywords_missing": [], "qualification_assessment": "Partly.",
+               "interview_questions": ["How have you used AWS in a real project?", "Tell us about a time you led a team."],
+               "candidate_name": name.group(1) if name else ""}
+        return {"choices": [{"message": {"content": json.dumps(out, ensure_ascii=False)}}]}
     if '"match_score"' in p:
         out = {"match_score": "78%", "summary": "يناسب الدور" if arabic else "Fits most requirements.",
                "strengths": ["Python", "FastAPI"], "weaknesses": ["No AWS"], "gaps": [],
@@ -51,7 +67,8 @@ async def chat(acct: str, req: Request):
                                 {"requirement": "AWS", "met": "false", "evidence": ""},
                                 {"requirement": "SQL", "met": "Partially", "evidence": "PostgreSQL"},
                                 "junk"],
-               "keywords_matched": ["python"], "keywords_missing": ["aws"], "qualification_assessment": "Qualified."}
+               "keywords_matched": ["python"], "keywords_missing": ["aws"], "qualification_assessment": "Qualified.",
+               "interview_questions": ["How would you set up AWS for this service?"]}
         return {"choices": [{"message": {"content": "```json\n" + json.dumps(out, ensure_ascii=False) + "\n```"}}]}
     if '"score_reason"' in p:
         last = "do not ask another one" in p

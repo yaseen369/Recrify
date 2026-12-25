@@ -1,9 +1,9 @@
 # Recrify backend: FastAPI + WebSockets
 FROM python:3.11-slim
 
-# ffmpeg is needed by pydub for voice answers
+# ffmpeg is needed by pydub for voice answers; Tesseract (English and Arabic) reads scanned CVs
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng tesseract-ocr-ara \
     && rm -rf /var/lib/apt/lists/*
 
 # Run as a non-root user (required by Hugging Face Spaces, good practice elsewhere)

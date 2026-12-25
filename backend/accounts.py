@@ -31,6 +31,13 @@ reset_limiter = RateLimiter(20, 3600)
 RESET_TTL = 30 * 60
 
 
+def criteria_hash(criteria) -> str:
+    """Fingerprint of a role's key requirements, so a resume score is only used for the role it was made for."""
+    import json as _json
+    items = store.clean_criteria(criteria or [])
+    return text_hash(_json.dumps(items, ensure_ascii=False, sort_keys=True)) if items else ""
+
+
 def text_hash(text: str) -> str:
     """Short fingerprint used to tie a resume and an interview to one role and one CV."""
     normalized = re.sub(r"\s+", " ", (text or "").replace("\r", "")).strip()
@@ -108,8 +115,15 @@ class DeleteAccountBody(BaseModel):
     password: str = Field(max_length=200)
 
 
+class Criterion(BaseModel):
+    text: str = Field(max_length=200)
+    mustHave: bool = False
+    weight: int = Field(default=1, ge=1, le=3)
+
+
 class JobBody(BaseModel):
     title: str = Field(min_length=2, max_length=200)
+    criteria: list[Criterion] = Field(default_factory=list, max_length=12)
     requirements: str = Field(min_length=30, max_length=20000)
     questionCount: int = Field(default=4, ge=1, le=20)
     weightResume: float = Field(default=0.6, ge=0, le=1)
@@ -122,6 +136,7 @@ class JobPatch(BaseModel):
     questionCount: int | None = Field(default=None, ge=1, le=20)
     weightResume: float | None = Field(default=None, ge=0, le=1)
     status: str | None = None
+    criteria: list[Criterion] | None = Field(default=None, max_length=12)
 
 
 class ApplicationPatch(BaseModel):
@@ -336,7 +351,7 @@ def _job_status(value):
 def create_job(body: JobBody, company=Depends(current_company)):
     row = store.create_job(company["id"], title=body.title.strip(), requirements=body.requirements.strip(),
                            question_count=body.questionCount, weight_resume=round(body.weightResume, 4),
-                           status=_job_status(body.status))
+                           status=_job_status(body.status), criteria=[c.model_dump() for c in body.criteria])
     return {"job": store.job_out(row)}
 
 
@@ -355,6 +370,8 @@ def patch_job(job_id: str, body: JobPatch, company=Depends(current_company)):
         fields["weight_resume"] = round(body.weightResume, 4)
     if body.status is not None:
         fields["status"] = _job_status(body.status)
+    if body.criteria is not None:
+        fields["criteria"] = [c.model_dump() for c in body.criteria]
     return {"job": store.job_out(store.update_job(company["id"], job_id, **fields))}
 
 
@@ -488,6 +505,8 @@ def public_apply(slug: str, job_id: str, body: ApplyBody, request: Request):
         raise HTTPException(status_code=400, detail="Your application has expired. Please upload your resume again.")
     jh = text_hash(job["requirements"])
     if resume.get("jh") != jh or interview.get("jh") != jh:
+        raise HTTPException(status_code=409, detail="This role was updated while you were applying. Please start your application again.")
+    if (resume.get("ch") or "") != criteria_hash(store._loads(job.get("criteria"), [])):
         raise HTTPException(status_code=409, detail="This role was updated while you were applying. Please start your application again.")
     if resume.get("rh") != interview.get("rh"):
         raise HTTPException(status_code=400, detail="Your interview doesn't match the uploaded resume. Please start again.")
