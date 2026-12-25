@@ -108,7 +108,7 @@ export default function BulkUpload({ open, onClose, job, scoreCv, limit, demo })
         {rows.length > 0 && (
           <>
             <p className="small" role="status" aria-live="polite">
-              {running ? t("Scoring… {done} of {total} done", { done: done + failed, total: rows.length }) : finished ? t("{done} added, {failed} not added.", { done, failed }) : t("{n} CVs ready to score.", { n: waiting })}
+              {running ? t("Scoring… {done} of {total} done", { done: done + failed, total: rows.length }) : finished ? t("{done} added, {failed} not added.", { done, failed }) : (waiting === 1 ? t("1 CV ready to score.") : t("{n} CVs ready to score.", { n: waiting }))}
             </p>
             <div className="progress" aria-hidden="true"><span style={{ width: `${Math.round(((done + failed) / rows.length) * 100)}%` }} /></div>
             <ul className="bulk-list">
@@ -133,7 +133,7 @@ export default function BulkUpload({ open, onClose, job, scoreCv, limit, demo })
           <button type="button" className="btn btn-ghost" onClick={close} disabled={running}>{finished ? t("Done") : t("Cancel")}</button>
           {!finished && (
             <button type="button" className="btn btn-primary" onClick={() => start(false)} disabled={running || waiting === 0}>
-              {running ? <Spinner /> : <FiUploadCloud />} {t("Score {n} CVs", { n: waiting })}
+              {running ? <Spinner /> : <FiUploadCloud />} {waiting === 1 ? t("Score 1 CV") : t("Score {n} CVs", { n: waiting })}
             </button>
           )}
         </div>

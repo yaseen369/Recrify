@@ -773,6 +773,8 @@ const AR = {
   "Remove requirement {n}": "إزالة المتطلب {n}",
   "Add a requirement": "إضافة متطلب",
   "Fill from the description": "التعبئة من الوصف",
+  "1 CV ready to score.": "سيرة ذاتية واحدة جاهزة للتقييم.",
+  "Score 1 CV": "قيّم السيرة الذاتية",
   "You've uploaded a lot of CVs in the last hour. Please wait a little and try the rest again.": "رفعت عدداً كبيراً من السير الذاتية خلال الساعة الماضية. انتظر قليلاً ثم أعد محاولة البقية.",
 };
 
