@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table, Text,
+    Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table, Text,
     UniqueConstraint, create_engine, delete, func, insert, select, update,
 )
 from sqlalchemy.exc import IntegrityError
@@ -30,6 +30,9 @@ companies = Table(
     Column("website", String(255), nullable=False, default=""),
     Column("default_language", String(10), nullable=False, default="en-US"),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    # Accounts from before email confirmation count as confirmed.
+    Column("email_verified", Boolean, nullable=False, default=True, server_default="1"),
+    Column("notify_candidates", Boolean, nullable=False, default=True, server_default="1"),
 )
 
 jobs = Table(
@@ -102,10 +105,44 @@ messages = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+# Colleagues a company invited to review its roles. They sign in with their own email and password.
+members = Table(
+    "recrify_members",
+    metadata,
+    Column("id", String(40), primary_key=True),
+    Column("company_id", String(40), ForeignKey("recrify_companies.id", ondelete="CASCADE"), nullable=False, index=True),
+    Column("email", String(254), nullable=False, unique=True),
+    Column("name", String(120), nullable=False, default=""),
+    Column("password_hash", String(255), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+# Server problems, grouped by where they happened, for the admin page and alert emails.
+problems = Table(
+    "recrify_problems",
+    metadata,
+    Column("id", String(40), primary_key=True),
+    Column("key", String(200), nullable=False, unique=True),
+    Column("where", String(200), nullable=False, default=""),
+    Column("message", Text, nullable=False, default=""),
+    Column("count", Integer, nullable=False, default=1),
+    Column("first_at", DateTime(timezone=True), nullable=False),
+    Column("last_at", DateTime(timezone=True), nullable=False),
+)
+
+# How much the site is used each day (AI calls, applications, uploads), to keep an eye on free limits.
+usage = Table(
+    "recrify_usage",
+    metadata,
+    Column("day", String(10), primary_key=True),
+    Column("kind", String(30), primary_key=True),
+    Column("count", Integer, nullable=False, default=0),
+)
+
 MESSAGE_KINDS = ("contact", "complaint", "feedback")
 MESSAGE_STATUSES = ("new", "in_progress", "resolved")
 
-APPLICATION_STATUSES = ("new", "shortlisted", "rejected", "hired")
+APPLICATION_STATUSES = ("new", "shortlisted", "interview", "offer", "hired", "rejected")
 JOB_STATUSES = ("open", "closed")
 
 
@@ -173,13 +210,23 @@ def engine():
     return _engine
 
 
+_NEW_COLUMNS = [
+    ("recrify_jobs", "criteria", "TEXT NOT NULL DEFAULT '[]'"),
+    ("recrify_companies", "email_verified", "BOOLEAN NOT NULL DEFAULT TRUE"),
+    ("recrify_companies", "notify_candidates", "BOOLEAN NOT NULL DEFAULT TRUE"),
+]
+
+
 def _add_missing_columns(eng):
     """create_all doesn't change tables that already exist, so new columns are added here."""
     from sqlalchemy import inspect, text
-    have = {c["name"] for c in inspect(eng).get_columns("recrify_jobs")}
-    if "criteria" not in have:
-        with eng.begin() as c:
-            c.execute(text("ALTER TABLE recrify_jobs ADD COLUMN criteria TEXT NOT NULL DEFAULT '[]'"))
+    insp = inspect(eng)
+    for table, col, ddl in _NEW_COLUMNS:
+        if col not in {c["name"] for c in insp.get_columns(table)}:
+            if eng.dialect.name == "sqlite":
+                ddl = ddl.replace("TRUE", "1").replace("FALSE", "0")
+            with eng.begin() as c:
+                c.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
 
 
 def reset_engine_for_tests():
@@ -225,7 +272,9 @@ def company_public(row):
 
 def company_private(row):
     out = company_public(row)
-    out.update({"email": row["email"], "createdAt": _iso(row["created_at"])})
+    out.update({"email": row["email"], "createdAt": _iso(row["created_at"]),
+                "emailVerified": bool(row.get("email_verified", True)),
+                "notifyCandidates": bool(row.get("notify_candidates", True))})
     return out
 
 
@@ -286,11 +335,12 @@ def slug_taken(slug):
     return get_company_by_slug(slug) is not None
 
 
-def create_company(*, name, slug, email, password_hash, default_language="en-US"):
+def create_company(*, name, slug, email, password_hash, default_language="en-US", email_verified=True):
     row = {
         "id": _new_id("co"), "name": name, "slug": slug.lower(), "email": email.lower(),
         "password_hash": password_hash, "about": "", "website": "",
         "default_language": default_language, "created_at": now(),
+        "email_verified": bool(email_verified), "notify_candidates": True,
     }
     try:
         with engine().begin() as c:
@@ -301,7 +351,7 @@ def create_company(*, name, slug, email, password_hash, default_language="en-US"
 
 
 def update_company(company_id, **fields):
-    allowed = {k: v for k, v in fields.items() if k in ("name", "about", "website", "default_language", "password_hash")}
+    allowed = {k: v for k, v in fields.items() if k in ("name", "about", "website", "default_language", "password_hash", "email_verified", "notify_candidates")}
     if allowed:
         with engine().begin() as c:
             c.execute(update(companies).where(companies.c.id == company_id).values(**allowed))
@@ -333,7 +383,7 @@ def list_public_jobs(limit=300):
     stmt = (
         select(jobs, companies.c.name.label("company_name"), companies.c.slug.label("company_slug"))
         .select_from(jobs.join(companies, jobs.c.company_id == companies.c.id))
-        .where(jobs.c.status == "open")
+        .where(jobs.c.status == "open", companies.c.email_verified == True)  # noqa: E712
         .order_by(jobs.c.created_at.desc())
         .limit(limit)
     )
@@ -582,3 +632,129 @@ def check_connection():
         return True, ""
     except Exception as e:  # pragma: no cover - reported on /health
         return False, type(e).__name__
+
+
+# ---------- company names ----------
+
+def company_name_taken(name):
+    """True when another company already uses this name (any case)."""
+    with engine().connect() as c:
+        return _one(c, select(companies.c.id).where(func.lower(companies.c.name) == (name or "").strip().lower())) is not None
+
+
+# ---------- team members ----------
+
+def member_out(row):
+    return {"id": row["id"], "email": row["email"], "name": row["name"] or "", "createdAt": _iso(row["created_at"])}
+
+
+def get_member(member_id):
+    with engine().connect() as c:
+        return _one(c, select(members).where(members.c.id == member_id))
+
+
+def get_member_by_email(email):
+    with engine().connect() as c:
+        return _one(c, select(members).where(members.c.email == (email or "").strip().lower()))
+
+
+def list_members(company_id):
+    with engine().connect() as c:
+        return [dict(r) for r in c.execute(select(members).where(members.c.company_id == company_id).order_by(members.c.created_at)).mappings().all()]
+
+
+def create_member(company_id, *, email, name, password_hash):
+    row = {"id": _new_id("mem"), "company_id": company_id, "email": email.strip().lower(), "name": name.strip(),
+           "password_hash": password_hash, "created_at": now()}
+    try:
+        with engine().begin() as c:
+            c.execute(insert(members).values(**row))
+    except IntegrityError as e:
+        raise Conflict(str(e.orig)) from e
+    return row
+
+
+def update_member(member_id, **fields):
+    allowed = {k: v for k, v in fields.items() if k in ("name", "password_hash")}
+    if allowed:
+        with engine().begin() as c:
+            c.execute(update(members).where(members.c.id == member_id).values(**allowed))
+    return get_member(member_id)
+
+
+def delete_member(company_id, member_id):
+    with engine().begin() as c:
+        return c.execute(delete(members).where(members.c.id == member_id, members.c.company_id == company_id)).rowcount > 0
+
+
+def email_in_use(email):
+    e = (email or "").strip().lower()
+    return bool(get_company_by_email(e) or get_member_by_email(e))
+
+
+# ---------- problems (server errors) ----------
+
+def record_problem(key, where, message):
+    """Counts a problem; returns True the first time it is seen in the last 15 minutes (time to alert)."""
+    t = now()
+    key = key[:200]
+    with engine().begin() as c:
+        row = c.execute(select(problems).where(problems.c.key == key)).mappings().first()
+        if row is None:
+            c.execute(insert(problems).values(id=_new_id("prb"), key=key, where=where[:200], message=message[:4000], count=1, first_at=t, last_at=t))
+            return True
+        last = row["last_at"] if row["last_at"].tzinfo else row["last_at"].replace(tzinfo=timezone.utc)
+        c.execute(update(problems).where(problems.c.key == key).values(count=row["count"] + 1, last_at=t, message=message[:4000]))
+        return (t - last).total_seconds() > 900
+
+
+def list_problems(limit=100):
+    with engine().connect() as c:
+        rows = c.execute(select(problems).order_by(problems.c.last_at.desc()).limit(limit)).mappings().all()
+    return [{"id": r["id"], "where": r["where"], "message": r["message"], "count": int(r["count"]),
+             "firstAt": _iso(r["first_at"]), "lastAt": _iso(r["last_at"])} for r in rows]
+
+
+def clear_problems():
+    with engine().begin() as c:
+        c.execute(delete(problems))
+
+
+# ---------- usage ----------
+
+def count_usage(kind, n=1):
+    day = now().strftime("%Y-%m-%d")
+    with engine().begin() as c:
+        res = c.execute(update(usage).where(usage.c.day == day, usage.c.kind == kind).values(count=usage.c.count + n))
+        if res.rowcount == 0:
+            try:
+                c.execute(insert(usage).values(day=day, kind=kind, count=n))
+            except IntegrityError:
+                pass
+
+
+def usage_today(kind):
+    day = now().strftime("%Y-%m-%d")
+    with engine().connect() as c:
+        r = c.execute(select(usage.c.count).where(usage.c.day == day, usage.c.kind == kind)).first()
+    return int(r[0]) if r else 0
+
+
+def usage_summary(days=31):
+    """Counts per kind for today, the last 7 days and the last `days` days."""
+    from datetime import timedelta
+    t = now()
+    first = (t - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+    week = (t - timedelta(days=6)).strftime("%Y-%m-%d")
+    today = t.strftime("%Y-%m-%d")
+    with engine().connect() as c:
+        rows = c.execute(select(usage).where(usage.c.day >= first)).mappings().all()
+    out = {}
+    for r in rows:
+        k = out.setdefault(r["kind"], {"today": 0, "week": 0, "month": 0})
+        k["month"] += int(r["count"])
+        if r["day"] >= week:
+            k["week"] += int(r["count"])
+        if r["day"] == today:
+            k["today"] += int(r["count"])
+    return out

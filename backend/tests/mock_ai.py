@@ -83,6 +83,19 @@ async def chat(acct: str, req: Request):
         q = "Tell me about your first job?" if QN["n"] == 1 or not REPEAT else f"A fresh question {QN['n']}?"
         if arabic: q = "حدثني عن أول وظيفة لك؟" if QN["n"] == 1 else f"سؤال جديد {QN['n']}؟"
         return {"choices": [{"message": {"content": q}}]}
+    if "experienced recruiter writing a clear, honest job post" in p:
+        ar = "written in Arabic" in p
+        if ar:
+            out = {"title": "محاسب أول", "location": "الرياض", "about": "نبحث عن محاسب لإدارة الحسابات الشهرية.",
+                   "responsibilities": ["إعداد التقارير الشهرية", "مطابقة الحسابات البنكية", "متابعة الفواتير", "دعم التدقيق السنوي"],
+                   "requirements": ["خبرة 3 سنوات في المحاسبة", "إجادة Excel", "معرفة بنظام SAP", "العربية والإنجليزية"],
+                   "nice_to_have": ["شهادة SOCPA"], "must_have": ["خبرة 3 سنوات في المحاسبة"]}
+        else:
+            out = {"title": "Senior Accountant", "location": "Riyadh", "about": "We need an accountant to run the monthly close.",
+                   "responsibilities": ["Prepare monthly reports", "Reconcile bank accounts", "Track invoices", "Support the yearly audit"],
+                   "requirements": ["3+ years in accounting", "Advanced Excel", "SAP experience", "Arabic and English"],
+                   "nice_to_have": ["SOCPA certificate"], "must_have": ["3+ years in accounting", "Advanced Excel"]}
+        return {"choices": [{"message": {"content": json.dumps(out, ensure_ascii=False)}, "finish_reason": "stop"}]}
     if "short report for the hiring manager" in p:
         return {"choices": [{"message": {"content": "## Overall performance\nSolid.\n## Recommendation\nInterview further."}}]}
     return {"choices": [{"message": {"content": "?"}}]}

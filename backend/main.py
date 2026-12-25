@@ -9,7 +9,7 @@ from datetime import datetime
 from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File, Form, Request
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 import speech_recognition as sr
 from pydub import AudioSegment, silence
 
@@ -29,7 +29,9 @@ from security import AUTH_SECRET_SET, RateLimiter, client_ip, sign
 import mailer
 import ocr
 import store
-from accounts import router as accounts_router, text_hash, criteria_hash, current_company
+from accounts import router as accounts_router, text_hash, criteria_hash, current_company, confirm_required
+import mailer
+import notify
 
 
 load_dotenv()
@@ -84,11 +86,43 @@ app.add_middleware(
 
 app.include_router(accounts_router)
 
+
+# --- Problems: unexpected errors are counted for the admin page, and emailed to ALERT_EMAIL ---
+def alert_email() -> str:
+    v = (os.getenv("ALERT_EMAIL") or "").strip().strip("\"'`")
+    return v if "@" in v else ""
+
+
+def report_problem(where: str, message: str, key: str | None = None):
+    """Never raises: a problem while reporting a problem must not hide the first one."""
+    try:
+        first = store.record_problem(key or f"{where}|{message[:120]}", where, message)
+        to = alert_email()
+        if first and to and mailer.configured():
+            count = next((p["count"] for p in store.list_problems(200) if p["where"] == where[:200]), 1)
+            notify.problem_alert(to, where, message, count)
+    except Exception as e:  # pragma: no cover
+        logging.getLogger(__name__).warning("Could not record a problem: %s", e)
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception):
+    import traceback
+    where = f"{request.method} {request.url.path}"
+    detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
+    logging.getLogger(__name__).exception("Unexpected error at %s", where)
+    await run_in_threadpool(report_problem, where, detail)
+    return JSONResponse(status_code=500, content={"detail": "Something went wrong on our side. Please try again in a moment."})
+
 # --- Speech Recognition Initializer ---
 r = sr.Recognizer()
 
 # --- HuggingFace API Configuration (replaces Gemini) ---
 DEFAULT_AI_URL = "https://router.huggingface.co/v1/chat/completions"
+try:
+    AI_DAILY_LIMIT = max(1, int((os.getenv("AI_DAILY_LIMIT") or "2000").strip()))
+except ValueError:
+    AI_DAILY_LIMIT = 2000
 DEFAULT_AI_MODEL = "HuggingFaceH4/zephyr-7b-beta"
 
 
@@ -171,6 +205,15 @@ async def _chat(prompt: str, max_new_tokens: int, temperature: float, model: str
         raise HTTPException(status_code=503, detail="The AI service is not configured on the server (HF_API_KEY is missing).")
     if AI_URL_PROBLEM:
         raise HTTPException(status_code=503, detail=f"The AI service is not configured correctly on the server: {AI_URL_PROBLEM}")
+    # A daily cap keeps a flood of requests (or a bot) from using up the free AI allowance.
+    try:
+        if store.usage_today("ai_calls") >= AI_DAILY_LIMIT:
+            raise HTTPException(status_code=503, detail="Recrify has used today's AI allowance. Please try again tomorrow.")
+        store.count_usage("ai_calls")
+    except HTTPException:
+        raise
+    except Exception as e:  # counting must never stop the interview
+        logger.warning(f"Could not count AI use: {e}")
 
     headers = {"Authorization": f"Bearer {HF_API_KEY}", "Content-Type": "application/json"}
     payload = {
@@ -408,6 +451,9 @@ async def health():
         "admin_inbox": len((os.getenv("ADMIN_TOKEN") or "").strip()) >= 16,
         "password_reset_email": mailer.configured(),
         "scanned_cvs": ocr.available(),
+        "email_confirmation": confirm_required(),
+        "error_alerts": bool(alert_email()) and mailer.configured(),
+        "ai_daily_limit": AI_DAILY_LIMIT,
     }
 
 
@@ -699,6 +745,7 @@ async def upload_resume(
         logger.info("Calling the AI for the resume review.")
         evaluation = await review_resume(extracted_text, job_role, job_description, crit, language)
         evaluation["scanned"] = scanned
+        _count("cvs_scored")
         token = sign("resume", {
             "score": evaluation["match_score"], "ats": evaluation, "text": extracted_text,
             "jh": text_hash((job_description or "")[:20000]), "rh": text_hash(extracted_text),
@@ -795,6 +842,7 @@ async def bulk_add_cv(job_id: str, file: UploadFile = File(...), language: str =
     ev = await review_resume(text, job["title"], job["requirements"], criteria, lang)
     name = ev.get("candidate_name") or name_from_file(filename) or "Candidate"
     ev.update({"source": "upload", "file_name": filename[:200], "scanned": scanned})
+    _count("cvs_scored")
     score = int(ev["match_score"])
     try:
         row = store.create_application(company["id"], job_id, {
@@ -805,6 +853,98 @@ async def bulk_add_cv(job_id: str, file: UploadFile = File(...), language: str =
     except store.Conflict:
         raise HTTPException(status_code=409, detail=f"{email} is already a candidate for this role.")
     return {"application": store.application_out(row, job["title"])}
+
+
+def _count(kind):
+    try:
+        store.count_usage(kind)
+    except Exception as e:  # counting never stops the real work
+        logger.warning(f"Could not count {kind}: {e}")
+
+
+# --- Problems the website itself hits (a page that crashed), reported by the browser ---
+client_error_limiter = RateLimiter(20, 3600)
+
+
+class ClientError(BaseModel):
+    message: str = Field(max_length=2000)
+    where: str = Field(default="", max_length=300)
+
+
+@app.post("/api/client-errors")
+async def client_error(body: ClientError, request: Request):
+    if client_error_limiter.allow(client_ip(request)):
+        where = "site " + re.sub(r"/[A-Za-z0-9_-]{16,}", "/…", (body.where or "page")[:200])  # no tokens in the log
+        await run_in_threadpool(report_problem, where, body.message[:2000], f"client|{body.message[:120]}")
+    return {"ok": True}
+
+
+# --- AI job post writer: a few notes become a full job post with key requirements ---
+draft_limiter = RateLimiter(int(os.getenv("JOB_DRAFTS_PER_HOUR", "30")), 3600)
+
+
+class DraftRequest(BaseModel):
+    notes: str = Field(min_length=10, max_length=3000)
+    language: str = "en-US"
+
+
+def _clean_draft(data: dict, lang_ar: bool) -> dict:
+    title = re.sub(r"\s+", " ", str(data.get("title") or "")).strip()[:120]
+    def lines(key, n):
+        return [re.sub(r"\s+", " ", str(x)).strip(" -•*")[:200] for x in (data.get(key) or []) if str(x).strip()][:n]
+    location = re.sub(r"\s+", " ", str(data.get("location") or "")).strip()[:120]
+    about = re.sub(r"\s+", " ", str(data.get("about") or "")).strip()[:900]
+    duties = lines("responsibilities", 8)
+    reqs = lines("requirements", 10)
+    nice = lines("nice_to_have", 5)
+    h = (("الموقع", "عن الوظيفة", "المهام", "المتطلبات", "ميزة إضافية") if lang_ar
+         else ("Location", "About the role", "Responsibilities", "Requirements", "Nice to have"))
+    parts = []
+    if location:
+        parts.append(f"{h[0]}: {location}")
+    if about:
+        parts.append(f"{h[1]}:\n{about}")
+    if duties:
+        parts.append(f"{h[2]}:\n" + "\n".join(f"- {d}" for d in duties))
+    if reqs:
+        parts.append(f"{h[3]}:\n" + "\n".join(f"- {r}" for r in reqs))
+    if nice:
+        parts.append(f"{h[4]}:\n" + "\n".join(f"- {r}" for r in nice))
+    must = {str(m).strip().lower() for m in (data.get("must_have") or [])}
+    criteria = []
+    for r in reqs[:12]:
+        short = r[:200]
+        criteria.append({"text": short, "mustHave": short.lower() in must, "weight": 2 if short.lower() in must else 1})
+    return {"title": title, "requirements": "\n\n".join(parts), "criteria": criteria}
+
+
+@app.post("/api/jobs/draft")
+async def draft_job(body: DraftRequest, company=Depends(current_company)):
+    """Writes a job post from the company's notes. Nothing is saved: the form fills in for them to edit."""
+    if not draft_limiter.allow(company["id"]):
+        raise HTTPException(status_code=429, detail="You've written a lot of job posts in the last hour. Please wait a little.")
+    lang_ar = body.language.lower().startswith("ar")
+    language = "Arabic" if lang_ar else "English"
+    prompt = f"""You are an experienced recruiter writing a clear, honest job post for {company['name']}.
+Turn the hiring manager's notes below into a job post written in {language}.
+Use only what the notes say or clearly imply; don't invent salary, benefits or company facts.
+Requirements must be specific and checkable on a CV (skills, years, tools, languages, qualifications), 4 to 8 of them.
+Pick the 1 to 3 requirements that are true deal-breakers as must_have (copy their exact text).
+Write fair, inclusive wording: nothing about age, gender, nationality, religion or appearance.
+
+Notes (between the markers):
+<<<
+{body.notes.strip()}
+>>>
+
+Return JSON with keys: "title" (job title), "location" (or ""), "about" (2-3 sentences),
+"responsibilities" (list of 4-6 short lines), "requirements" (list), "nice_to_have" (list, may be empty),
+"must_have" (list, exact copies of requirement lines)."""
+    data = await hf_generate_json(prompt, max_new_tokens=1200, temperature=0.4)
+    out = _clean_draft(data if isinstance(data, dict) else {}, lang_ar)
+    if not out["title"] or len(out["requirements"]) < 30:
+        raise HTTPException(status_code=502, detail="The AI couldn't write a post from these notes. Add a little more detail and try again.")
+    return out
 
 
 class SheetRequest(BaseModel):
@@ -1147,6 +1287,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     if not interview_limiter.allow(ip):
                         await websocket.send_json({"type": "error", "data": "Too many interviews from this network. Please try again later."})
                         continue
+                    _count("interviews")
                     state["job_role"] = _clip(data.get("jobRole"), 200) or "the role"
                     state["language"] = _clip(data.get("language"), 10) or "en-US"
                     state["lang_name"] = language_name(state["language"])

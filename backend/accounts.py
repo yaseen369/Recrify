@@ -5,10 +5,11 @@ import os
 import re
 import unicodedata
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import mailer
+import notify
 import store
 from security import RateLimiter, client_ip, hash_password, sign, unsign, verify_password
 
@@ -28,6 +29,16 @@ admin_limiter = RateLimiter(10, 900)
 forgot_ip_limiter = RateLimiter(5, 3600)
 forgot_email_limiter = RateLimiter(3, 3600)
 reset_limiter = RateLimiter(20, 3600)
+verify_resend_limiter = RateLimiter(5, 3600)
+invite_limiter = RateLimiter(20, 3600)
+name_check_limiter = RateLimiter(60, 600)
+VERIFY_TTL = 3 * 24 * 3600
+INVITE_TTL = 7 * 24 * 3600
+
+
+def confirm_required() -> bool:
+    """New accounts confirm their email before their roles go live, when email can be sent."""
+    return mailer.configured() and (os.getenv("REQUIRE_EMAIL_CONFIRM", "1").strip() not in ("0", "false", "no"))
 RESET_TTL = 30 * 60
 
 
@@ -61,18 +72,52 @@ def make_slug(name: str) -> str:
     return slug
 
 
-def _session_for(row):
+def _session_for(row, member=None):
+    """A sign-in token. For a team member it names the member and follows their own password."""
+    if member:
+        fingerprint = hashlib.sha256(member["password_hash"].encode()).hexdigest()[:12]
+        return sign("session", {"cid": row["id"], "mid": member["id"], "pv": fingerprint}, SESSION_TTL)
     fingerprint = hashlib.sha256(row["password_hash"].encode()).hexdigest()[:12]
     return sign("session", {"cid": row["id"], "pv": fingerprint}, SESSION_TTL)
 
 
+def _actor(row, member=None):
+    if member:
+        return {"kind": "member", "id": member["id"], "email": member["email"], "name": member["name"] or ""}
+    return {"kind": "owner", "id": row["id"], "email": row["email"], "name": ""}
+
+
 def current_company(authorization: str = Header(default="")):
+    """The signed-in company. Team members get their company too, with "_actor" saying who they are."""
     token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
     data = unsign("session", token) if token else None
     row = store.get_company(data.get("cid")) if isinstance(data, dict) else None
-    if not row or hashlib.sha256(row["password_hash"].encode()).hexdigest()[:12] != data.get("pv"):
+    if not row:
         raise HTTPException(status_code=401, detail="Please sign in again.")
-    return row
+    member = None
+    if data.get("mid"):
+        member = store.get_member(data["mid"])
+        if not member or member["company_id"] != row["id"] or hashlib.sha256(member["password_hash"].encode()).hexdigest()[:12] != data.get("pv"):
+            raise HTTPException(status_code=401, detail="Please sign in again.")
+    elif hashlib.sha256(row["password_hash"].encode()).hexdigest()[:12] != data.get("pv"):
+        raise HTTPException(status_code=401, detail="Please sign in again.")
+    out = dict(row)
+    out["_actor"] = _actor(row, member)
+    out["_member"] = member
+    return out
+
+
+def owner_only(company=Depends(current_company)):
+    if company["_actor"]["kind"] != "owner":
+        raise HTTPException(status_code=403, detail="Only the account owner can do this.")
+    return company
+
+
+def _company_out(company):
+    out = store.company_private(company)
+    actor = company.get("_actor") if isinstance(company, dict) else None
+    out["you"] = actor or {"kind": "owner", "email": company["email"], "name": ""}
+    return out
 
 
 # ---------- request bodies ----------
@@ -82,6 +127,7 @@ class SignupBody(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(min_length=8, max_length=200)
     language: str = "en-US"
+    website: str = Field(default="", max_length=200)  # hidden field: only bots fill it in
 
 
 class ForgotBody(BaseModel):
@@ -104,6 +150,7 @@ class CompanyPatch(BaseModel):
     about: str | None = Field(default=None, max_length=2000)
     website: str | None = Field(default=None, max_length=255)
     defaultLanguage: str | None = None
+    notifyCandidates: bool | None = None
 
 
 class PasswordBody(BaseModel):
@@ -161,6 +208,7 @@ class ApplyBody(BaseModel):
     consent: bool = False
     resumeToken: str = Field(max_length=400_000)
     interviewToken: str = Field(max_length=400_000)
+    website: str = Field(default="", max_length=200)  # hidden field: only bots fill it in
 
 
 def _check_email(email):
@@ -176,21 +224,66 @@ def _check_lang(lang):
 
 # ---------- accounts ----------
 
+@router.get("/auth/name-check")
+def name_check(name: str, request: Request):
+    """Says whether a company name is already on Recrify, so sign-up can warn before a second account."""
+    _too_many(name_check_limiter, client_ip(request), "checks")
+    return {"taken": store.company_name_taken(name[:120])}
+
+
+def _send_verify(row, request, lang):
+    token = sign("verify", {"cid": row["id"], "e": row["email"]}, VERIFY_TTL)
+    link = f"{_site_base(request)}/#/verify/{token}"
+    return notify.verify_email(row["email"], row["name"], link, lang)
+
+
 @router.post("/auth/signup")
 def signup(body: SignupBody, request: Request):
     _too_many(signup_limiter, client_ip(request), "sign-ups from this network")
+    if body.website.strip():  # the hidden field was filled in: a bot
+        raise HTTPException(status_code=400, detail="Please try again.")
     email = _check_email(body.email)
     name = body.company_name.strip()
     if len(name) < 2:
         raise HTTPException(status_code=400, detail="Please enter your company's name.")
-    if store.get_company_by_email(email):
+    if store.email_in_use(email):
         raise HTTPException(status_code=409, detail="An account with this email already exists. Try signing in.")
+    must_confirm = confirm_required()
     try:
         row = store.create_company(name=name, slug=make_slug(name), email=email,
-                                   password_hash=hash_password(body.password), default_language=_check_lang(body.language))
+                                   password_hash=hash_password(body.password), default_language=_check_lang(body.language),
+                                   email_verified=not must_confirm)
     except store.Conflict:
         raise HTTPException(status_code=409, detail="An account with this email already exists. Try signing in.")
-    return {"token": _session_for(row), "company": store.company_private(row)}
+    sent = _send_verify(row, request, body.language) if must_confirm else False
+    out = {"token": _session_for(row), "company": _company_out(row), "verificationSent": sent}
+    return out
+
+
+class VerifyBody(BaseModel):
+    token: str = Field(max_length=2000)
+
+
+@router.post("/auth/verify")
+def verify_email(body: VerifyBody):
+    data = unsign("verify", body.token.strip())
+    row = store.get_company(data.get("cid")) if isinstance(data, dict) else None
+    if not row or row["email"] != data.get("e"):
+        raise HTTPException(status_code=400, detail="This confirmation link has expired. Sign in and ask for a new one.")
+    row = store.update_company(row["id"], email_verified=True)
+    return {"verified": True, "company": store.company_public(row)}
+
+
+@router.post("/me/verify/resend")
+def resend_verification(request: Request, company=Depends(owner_only)):
+    if company.get("email_verified", True):
+        return {"sent": False, "verified": True}
+    _too_many(verify_resend_limiter, company["id"], "confirmation emails")
+    if not mailer.configured():
+        raise HTTPException(status_code=503, detail="Email isn't set up yet, so we can't send the confirmation now.")
+    if not _send_verify(company, request, company.get("default_language") or "en"):
+        raise HTTPException(status_code=502, detail="We couldn't send the email just now. Please try again in a few minutes.")
+    return {"sent": True}
 
 
 @router.post("/auth/login")
@@ -198,9 +291,16 @@ def login(body: LoginBody, request: Request):
     email = (body.email or "").strip().lower()
     _too_many(login_limiter, f"{client_ip(request)}|{email}", "sign-in attempts")
     row = store.get_company_by_email(email) if email else None
-    if not row or not verify_password(body.password, row["password_hash"]):
+    member = None
+    if not row and email:
+        member = store.get_member_by_email(email)
+        row = store.get_company(member["company_id"]) if member else None
+    hashed = member["password_hash"] if member else (row["password_hash"] if row else "")
+    if not row or not verify_password(body.password, hashed):
         raise HTTPException(status_code=401, detail="That email and password don't match an account.")
-    return {"token": _session_for(row), "company": store.company_private(row)}
+    company = dict(row)
+    company["_actor"] = _actor(row, member)
+    return {"token": _session_for(row, member), "company": _company_out(company)}
 
 
 # ---------- password reset ----------
@@ -269,11 +369,17 @@ def forgot_password(body: ForgotBody, request: Request):
     # The same answer whether or not the account exists, so this can't be used to find out who has one.
     if forgot_email_limiter.allow(email):
         row = store.get_company_by_email(email)
+        member = None if row else store.get_member_by_email(email)
+        if member:
+            row = store.get_company(member["company_id"])
         if row:
-            token = sign("reset", {"cid": row["id"], "pv": _pw_fingerprint(row)}, RESET_TTL)
+            payload = {"cid": row["id"], "pv": _pw_fingerprint(member or row)}
+            if member:
+                payload["mid"] = member["id"]
+            token = sign("reset", payload, RESET_TTL)
             link = f"{_site_base(request)}/#/reset/{token}"
             subject, html, text = _reset_email(row, link, (body.language or "en").lower())
-            if not mailer.send(row["email"], subject, html, text):
+            if not mailer.send(email, subject, html, text):
                 raise HTTPException(status_code=502, detail="We couldn't send the email just now. Please try again in a few minutes.")
     return {"sent": True}
 
@@ -282,20 +388,29 @@ def forgot_password(body: ForgotBody, request: Request):
 def reset_password(body: ResetBody, request: Request):
     _too_many(reset_limiter, client_ip(request), "reset attempts")
     data = unsign("reset", body.token.strip())
-    row = store.get_company(data.get("cid")) if isinstance(data, dict) else None
-    if not row or _pw_fingerprint(row) != data.get("pv"):
+    if not isinstance(data, dict):
+        data = {}
+    row = store.get_company(data.get("cid")) if data else None
+    member = store.get_member(data["mid"]) if row and data.get("mid") else None
+    target = member if data.get("mid") else row
+    if not row or not target or _pw_fingerprint(target) != data.get("pv"):
         raise HTTPException(status_code=400, detail="This reset link has expired or was already used. Please ask for a new one.")
-    row = store.update_company(row["id"], password_hash=hash_password(body.password))
-    return {"token": _session_for(row), "company": store.company_private(row)}
+    if member:
+        member = store.update_member(member["id"], password_hash=hash_password(body.password))
+    else:
+        row = store.update_company(row["id"], password_hash=hash_password(body.password))
+    company = dict(row)
+    company["_actor"] = _actor(row, member)
+    return {"token": _session_for(row, member), "company": _company_out(company)}
 
 
 @router.get("/me")
 def me(company=Depends(current_company)):
-    return {"company": store.company_private(company)}
+    return {"company": _company_out(company)}
 
 
 @router.patch("/me")
-def patch_me(body: CompanyPatch, company=Depends(current_company)):
+def patch_me(body: CompanyPatch, company=Depends(owner_only)):
     fields = {}
     if body.name is not None:
         fields["name"] = body.name.strip()
@@ -308,20 +423,30 @@ def patch_me(body: CompanyPatch, company=Depends(current_company)):
         fields["website"] = w
     if body.defaultLanguage is not None:
         fields["default_language"] = _check_lang(body.defaultLanguage)
-    row = store.update_company(company["id"], **fields)
-    return {"company": store.company_private(row)}
+    if body.notifyCandidates is not None:
+        fields["notify_candidates"] = bool(body.notifyCandidates)
+    row = dict(store.update_company(company["id"], **fields))
+    row["_actor"] = company["_actor"]
+    return {"company": _company_out(row)}
 
 
 @router.post("/me/password")
 def change_password(body: PasswordBody, company=Depends(current_company)):
-    if not verify_password(body.current, company["password_hash"]):
+    member = company.get("_member")
+    if not verify_password(body.current, (member or company)["password_hash"]):
         raise HTTPException(status_code=400, detail="Your current password isn't right.")
-    row = store.update_company(company["id"], password_hash=hash_password(body.new))
-    return {"token": _session_for(row), "company": store.company_private(row)}
+    if member:
+        member = store.update_member(member["id"], password_hash=hash_password(body.new))
+        row = store.get_company(company["id"])
+    else:
+        row = store.update_company(company["id"], password_hash=hash_password(body.new))
+    out = dict(row)
+    out["_actor"] = _actor(row, member)
+    return {"token": _session_for(row, member), "company": _company_out(out)}
 
 
 @router.post("/me/delete")
-def delete_account(body: DeleteAccountBody, company=Depends(current_company)):
+def delete_account(body: DeleteAccountBody, company=Depends(owner_only)):
     if not verify_password(body.password, company["password_hash"]):
         raise HTTPException(status_code=400, detail="Your password isn't right.")
     store.delete_company(company["id"])
@@ -332,7 +457,8 @@ def delete_account(body: DeleteAccountBody, company=Depends(current_company)):
 def workspace(company=Depends(current_company)):
     cid = company["id"]
     return {
-        "company": store.company_private(company),
+        "company": _company_out(company),
+        "team": [store.member_out(m) for m in store.list_members(cid)],
         "jobs": [store.job_out(j) for j in store.list_jobs(cid)],
         "applications": [store.application_out(a, t) for a, t in store.list_applications(cid)],
         "sourced": [store.sourced_out(s) for s in store.list_sourced(cid)],
@@ -389,11 +515,18 @@ def remove_job_applications(job_id: str, company=Depends(current_company)):
 
 # ---------- candidates ----------
 
+def _applied_themselves(row):
+    """Only people who applied on the careers page get emails, not CVs a company uploaded."""
+    ats = store._loads(row.get("ats"), {})
+    return ats.get("source") != "upload" and not (row.get("email") or "").endswith("@no-email.invalid")
+
+
 @router.patch("/applications/{app_id}")
-def patch_application(app_id: str, body: ApplicationPatch, company=Depends(current_company)):
+def patch_application(app_id: str, body: ApplicationPatch, request: Request, tasks: BackgroundTasks, company=Depends(current_company)):
     row, _ = store.get_application(company["id"], app_id)
     if not row:
         raise HTTPException(status_code=404, detail="This candidate no longer exists.")
+    old_status = row["status"]
     fields = {}
     if body.status is not None:
         if body.status not in store.APPLICATION_STATUSES:
@@ -402,7 +535,14 @@ def patch_application(app_id: str, body: ApplicationPatch, company=Depends(curre
     if body.notes is not None:
         fields["notes"] = body.notes
     row, title = store.update_application(company["id"], app_id, **fields)
-    return {"application": store.application_out(row, title)}
+    emailed = False
+    new_status = fields.get("status")
+    if (new_status and new_status != old_status and new_status != "new" and company.get("notify_candidates", True)
+            and _applied_themselves(row) and mailer.configured()):
+        link = f"{_site_base(request)}/#/status/{row['public_code']}"
+        tasks.add_task(notify.stage_changed, row["email"], row["name"], title, company["name"], new_status, link, row["language"])
+        emailed = True
+    return {"application": store.application_out(row, title), "emailed": emailed}
 
 
 @router.delete("/applications/{app_id}")
@@ -475,24 +615,27 @@ def public_jobs():
 @router.get("/public/companies/{slug}")
 def public_company(slug: str):
     row = _public_company(slug)
-    return {"company": store.company_public(row), "jobs": [store.job_out(j) for j in store.list_jobs(row["id"], only_open=True)]}
+    jobs = store.list_jobs(row["id"], only_open=True) if row.get("email_verified", True) else []
+    return {"company": store.company_public(row), "jobs": [store.job_out(j) for j in jobs]}
 
 
 @router.get("/public/companies/{slug}/jobs/{job_id}")
 def public_job(slug: str, job_id: str):
     row = _public_company(slug)
     job = store.get_job(row["id"], job_id)
-    if not job:
+    if not job or not row.get("email_verified", True):
         raise HTTPException(status_code=404, detail="This role isn't available.")
     return {"company": store.company_public(row), "job": store.job_out(job)}
 
 
 @router.post("/public/companies/{slug}/jobs/{job_id}/applications")
-def public_apply(slug: str, job_id: str, body: ApplyBody, request: Request):
+def public_apply(slug: str, job_id: str, body: ApplyBody, request: Request, tasks: BackgroundTasks):
     _too_many(apply_limiter, client_ip(request), "applications from this network")
+    if body.website.strip():  # the hidden field was filled in: a bot
+        raise HTTPException(status_code=400, detail="Please try again.")
     row = _public_company(slug)
     job = store.get_job(row["id"], job_id)
-    if not job:
+    if not job or not row.get("email_verified", True):
         raise HTTPException(status_code=404, detail="This role isn't available.")
     if job["status"] != "open":
         raise HTTPException(status_code=410, detail="This role is no longer accepting applications.")
@@ -524,12 +667,18 @@ def public_apply(slug: str, job_id: str, body: ApplyBody, request: Request):
         })
     except store.Conflict:
         raise HTTPException(status_code=409, detail="You've already applied for this role with this email address.")
+    store.count_usage("applications")
+    if mailer.configured() and row.get("notify_candidates", True) is not False:
+        link = f"{_site_base(request)}/#/status/{app_row['public_code']}"
+        tasks.add_task(notify.application_received, email, body.name.strip(), job["title"], row["name"],
+                       app_row["public_code"], link, _check_lang(body.language))
     return {"publicCode": app_row["public_code"], "finalScore": final_score,
             "resumeScore": resume_score, "interviewScore": interview_score}
 
 
 # Candidates see a gentle status; a hire stays "in progress" until the company contacts them.
-STATUS_FOR_CANDIDATE = {"new": "received", "shortlisted": "in_progress", "hired": "in_progress", "rejected": "closed"}
+STATUS_FOR_CANDIDATE = {"new": "received", "shortlisted": "in_progress", "interview": "in_progress", "offer": "in_progress",
+                        "hired": "in_progress", "rejected": "closed"}
 
 
 @router.get("/public/applications/{code}")
@@ -669,3 +818,99 @@ def admin_message_delete(message_id: str, _=Depends(require_admin)):
     if not store.delete_message(message_id, None):
         raise HTTPException(status_code=404, detail="Message not found.")
     return {"ok": True}
+
+
+# ---------- team: colleagues who review the same roles ----------
+
+class InviteBody(BaseModel):
+    email: str = Field(max_length=254)
+    language: str = "en"
+
+
+class AcceptInviteBody(BaseModel):
+    token: str = Field(max_length=2000)
+    name: str = Field(min_length=2, max_length=120)
+    password: str = Field(min_length=8, max_length=200)
+
+
+MAX_TEAM = 20
+
+
+@router.get("/team")
+def list_team(company=Depends(current_company)):
+    return {"team": [store.member_out(m) for m in store.list_members(company["id"])]}
+
+
+@router.post("/team/invite")
+def invite_member(body: InviteBody, request: Request, company=Depends(owner_only)):
+    """The owner invites a colleague by email. Without email set up, the link comes back to share by hand."""
+    _too_many(invite_limiter, company["id"], "invites")
+    email = _check_email(body.email)
+    if store.email_in_use(email):
+        raise HTTPException(status_code=409, detail="This email already has a Recrify account.")
+    if len(store.list_members(company["id"])) >= MAX_TEAM:
+        raise HTTPException(status_code=400, detail=f"A team can have up to {MAX_TEAM} people.")
+    token = sign("invite", {"cid": company["id"], "e": email}, INVITE_TTL)
+    link = f"{_site_base(request)}/#/join/{token}"
+    sent = notify.team_invite(email, company["name"], company["email"], link, body.language) if mailer.configured() else False
+    return {"sent": sent, "link": None if sent else link}
+
+
+@router.get("/auth/invite/{token}")
+def read_invite(token: str):
+    data = unsign("invite", token.strip())
+    row = store.get_company(data.get("cid")) if isinstance(data, dict) else None
+    if not row:
+        raise HTTPException(status_code=400, detail="This invite has expired. Ask for a new one.")
+    return {"companyName": row["name"], "email": data["e"], "taken": store.email_in_use(data["e"])}
+
+
+@router.post("/auth/accept-invite")
+def accept_invite(body: AcceptInviteBody, request: Request):
+    _too_many(reset_limiter, client_ip(request), "attempts")
+    data = unsign("invite", body.token.strip())
+    row = store.get_company(data.get("cid")) if isinstance(data, dict) else None
+    if not row:
+        raise HTTPException(status_code=400, detail="This invite has expired. Ask for a new one.")
+    if store.email_in_use(data["e"]):
+        raise HTTPException(status_code=409, detail="This email already has a Recrify account. Try signing in.")
+    try:
+        member = store.create_member(row["id"], email=data["e"], name=body.name, password_hash=hash_password(body.password))
+    except store.Conflict:
+        raise HTTPException(status_code=409, detail="This email already has a Recrify account. Try signing in.")
+    company = dict(row)
+    company["_actor"] = _actor(row, member)
+    return {"token": _session_for(row, member), "company": _company_out(company)}
+
+
+@router.delete("/team/{member_id}")
+def remove_member(member_id: str, company=Depends(current_company)):
+    """The owner removes anyone; a member can remove only themselves (leave the team)."""
+    actor = company["_actor"]
+    if actor["kind"] != "owner" and actor["id"] != member_id:
+        raise HTTPException(status_code=403, detail="Only the account owner can do this.")
+    if not store.delete_member(company["id"], member_id):
+        raise HTTPException(status_code=404, detail="This person isn't on the team.")
+    return {"removed": True}
+
+
+# ---------- admin: problems and usage ----------
+
+@router.get("/admin/problems")
+def admin_problems(_=Depends(require_admin)):
+    return {"problems": store.list_problems(), "alertsTo": bool((os.getenv("ALERT_EMAIL") or "").strip()), "emailReady": mailer.configured()}
+
+
+@router.delete("/admin/problems")
+def admin_clear_problems(_=Depends(require_admin)):
+    store.clear_problems()
+    return {"cleared": True}
+
+
+@router.get("/admin/usage")
+def admin_usage(_=Depends(require_admin)):
+    try:
+        limit = int((os.getenv("AI_DAILY_LIMIT") or "2000").strip())
+    except ValueError:
+        limit = 2000
+    return {"usage": store.usage_summary(), "aiDailyLimit": limit}

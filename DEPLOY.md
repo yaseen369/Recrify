@@ -40,7 +40,17 @@ Never commit API keys. Put them only in the host's secret / environment settings
 | `UPLOADS_PER_HOUR`, `INTERVIEWS_PER_HOUR` | Optional, per network, default `20` each |
 | `ADMIN_TOKEN` | Optional, long random text, at least 16 characters (secret). Opens Recrify's own inbox at `#/admin` for messages sent from the Contact page. Without it the inbox stays closed; messages are still saved |
 
+| `BREVO_API_KEY`, `MAIL_FROM_EMAIL` | Optional (secret key). Turn on all emails: password reset, sign-up confirmation, team invites, applicant updates and error alerts. Without them the site works and simply sends no email |
+| `REQUIRE_EMAIL_CONFIRM` | Optional, default on once email works. Set `0` to let new companies' roles go live without confirming their email |
+| `ALERT_EMAIL` | Optional. Your email; gets one message the first time each new problem happens (needs email set up) |
+| `AI_DAILY_LIMIT` | Optional, default `2000`. AI requests allowed per day (UTC); past it the AI pauses until tomorrow |
+| `JOB_DRAFTS_PER_HOUR` | Optional, default `30` per company, for the AI job post writer |
+
 Railway sets `PORT` itself; the Dockerfile uses it.
+
+The site's `functions/` folder (at the repository root) gives shared role links (`/j/<company>/<role>`) a proper
+preview on LinkedIn and WhatsApp. Cloudflare Pages runs it by itself; it reads the API address from
+`REACT_APP_API_BASE` (or `API_BASE`) and falls back to the Railway address.
 
 5. After deploy, opening `https://<service>.up.railway.app/health` should show
    `{"status":"ok", ..., "ai_configured": true, "database": "postgres", "database_ok": true,
